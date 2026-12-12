@@ -226,3 +226,9 @@ body {
     @apply font-sans;
   }
 }
+/* Turn-signal blink for the cabin autonomy display. */
+@keyframes blink {
+  to {
+    visibility: hidden;
+  }
+}

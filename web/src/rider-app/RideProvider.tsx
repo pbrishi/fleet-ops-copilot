@@ -9,21 +9,23 @@ import { nearbyCars, vehicleInfo } from "./vehicles";
 
 // One real second advances the simulation by this many seconds, so a demo ride takes about a minute.
 export const TIME_SCALE = 10;
-const STORAGE_KEY = "copilot-rides:v1";
+export const STORAGE_KEY = "copilot-rides:v1";
 const MIN_MATCHING_MS = 2500; // long enough to see the matching animation
 
 const Ctx = createContext<{ state: State; dispatch: (a: Action) => void; ready: boolean } | null>(null);
 
-function load(): State {
+function load(key: string): State {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? migrateState(JSON.parse(raw)) : initialState;
   } catch {
     return initialState;
   }
 }
 
-export function RideProvider({ children }: { children: React.ReactNode }) {
+// `timeScale` slows or speeds the clock (the cabin runs slower so road events have time to play out).
+// `storageKey` lets the in-cabin demo keep its own ride, separate from the phone app's.
+export function RideProvider({ children, storageKey = STORAGE_KEY, timeScale = TIME_SCALE }: { children: React.ReactNode; storageKey?: string; timeScale?: number }) {
   const [state, dispatch] = useReducer(reducer, initialState);
   const { vehicles } = useFleet();
   const vehiclesRef = useRef(vehicles);
@@ -33,25 +35,25 @@ export function RideProvider({ children }: { children: React.ReactNode }) {
 
   // Restore after mount (not during render) so server and client HTML match.
   useEffect(() => {
-    dispatch({ type: "RESTORE", state: load() });
-  }, []);
+    dispatch({ type: "RESTORE", state: load(storageKey) });
+  }, [storageKey]);
   const ready = !!state.hydrated;
 
   // Persist so a refresh doesn't lose the ride.
   useEffect(() => {
     if (!ready) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(storageKey, JSON.stringify(state));
     } catch {
       // Storage can be unavailable (private mode); the app still works for this session.
     }
-  }, [state, ready]);
+  }, [state, ready, storageKey]);
 
   // Simulation clock.
   useEffect(() => {
-    const id = setInterval(() => dispatch({ type: "TICK", dt: TIME_SCALE }), 1000);
+    const id = setInterval(() => dispatch({ type: "TICK", dt: timeScale }), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [timeScale]);
 
   // Matching: nearest available car, then street routes for both legs.
   const requestedAt = state.trip?.requestedAt;

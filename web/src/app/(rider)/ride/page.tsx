@@ -92,7 +92,7 @@ function About() {
         <li>• Vehicles, payment and car audio are simulated. Nothing you enter leaves your browser except chat messages.</li>
       </ul>
       <p className="text-xs text-slate-500">
-        Ops console: <Link href="/" className="text-sky-300 hover:underline">fleet overview</Link>
+        Ops console: <Link href="/" className="text-sky-300 hover:underline">fleet overview</Link> · Inside the car: <Link href="/cabin" className="text-sky-300 hover:underline">in-car screens</Link>
       </p>
     </div>
   );

@@ -10,6 +10,7 @@ const NAV = [
   { href: "/vehicles", label: "Vehicles", icon: "▤" },
   { href: "/incidents", label: "Incident triage", icon: "△" },
   { href: "/rider", label: "Rider support", icon: "◌" },
+  { href: "/cabin", label: "In-car screens", icon: "▭" },
   { href: "/evals", label: "Evals & method", icon: "✓" },
 ];
 

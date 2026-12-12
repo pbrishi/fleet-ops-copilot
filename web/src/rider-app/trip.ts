@@ -99,6 +99,7 @@ export type Action =
   | { type: "START" }
   | { type: "EMERGENCY_STOP" }
   | { type: "RESUME" }
+  | { type: "ADJUST_SPEED"; mps: number } // from the driving system (cabin screen), not the rider
   | { type: "END_TRIP" }
   | { type: "PAID" }
   | { type: "DONE" }
@@ -289,6 +290,11 @@ export function reducer(state: State, action: Action): State {
       return { ...state, phase: "pulling_over", notice: undefined };
     case "RESUME":
       return { ...state, phase: "in_trip", notice: undefined, trip: { ...t!, doors: "locked", parked: false, speedMps: CRUISE_MPS } };
+    case "ADJUST_SPEED":
+      // The planner slows for pedestrians, lights and so on. Only while driving normally, and never
+      // above cruise: an emergency pull-over owns the speed until the car has stopped.
+      if (state.phase !== "in_trip" || !t) return state;
+      return { ...state, trip: { ...t, speedMps: Math.min(CRUISE_MPS, Math.max(0, action.mps)) } };
     case "END_TRIP": {
       const endedEarly = state.phase === "stopped_safe";
       const ended = { ...t!, endedEarly, tripEndedAt: state.simTime, doors: "unlocked" as const };

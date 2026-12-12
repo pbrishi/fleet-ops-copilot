@@ -1,6 +1,6 @@
 # Fleet Ops Copilot
 
-**Live demo:** ops console [fleet-ops-copilot.vercel.app](https://fleet-ops-copilot.vercel.app) · rider app [fleet-ops-copilot.vercel.app/ride](https://fleet-ops-copilot.vercel.app/ride)
+**Live demo:** ops console [fleet-ops-copilot.vercel.app](https://fleet-ops-copilot.vercel.app) · rider app [fleet-ops-copilot.vercel.app/ride](https://fleet-ops-copilot.vercel.app/ride) · in-car screens [fleet-ops-copilot.vercel.app/cabin](https://fleet-ops-copilot.vercel.app/cabin)
 
 An AI copilot for autonomous vehicle fleet operations, built in public as an AI product management portfolio project. Every capability ships with an eval, so quality is measured, not assumed.
 
@@ -21,6 +21,15 @@ An iPhone-style rider app at [`/ride`](https://fleet-ops-copilot.vercel.app/ride
 - **Remembers you across rides:** cabin temperature learned from past rides ("Set based on your past rides"), Spotify playlist and position resume when you get in (connection simulated), ratings with optional Comfort / Time to arrive / Ride quality.
 - **Support copilot in the app** (chat + voice) gets live trip context: vehicle, ETA, doors, speed.
 - **Simulated for now:** vehicles, payment (Stripe test mode next), music (simulated player next). Native iOS build via Capacitor is planned.
+
+## In-car screens
+
+Two passenger displays inside the robotaxi at [`/cabin`](https://fleet-ops-copilot.vercel.app/cabin), running the same trip state machine as the phone app. Inspired by Tesla's driving visualisation and Rivian's infotainment layout (not affiliated with either).
+
+- **Autonomy display (shows the car's intent):** 3D view of what the car sees (vehicles, people, cyclists, traffic lights) with a blue planned-path ribbon that ends where the car intends to stop. The object it's reacting to turns amber and gets a label, and a one-line reason explains every slowdown ("Stopping for a pedestrian", "Letting the oncoming car pass, then we'll go around"). Also shows gear, speed, turn signals, next turn, the speed limit, and an emergency vehicle approaching from behind.
+- **Road scenarios with tested behaviour** ([`web/src/cabin/drive.ts`](web/src/cabin/drive.ts)): pedestrian crossing, red light with cross traffic, double-parked van with oncoming traffic, cyclist, and an ambulance approaching from behind. The unit tests check that every scenario finishes with no contact, braking stays under 2.5 m/s², the car never passes a stop line while held, and it keeps at least 1.5 m from cyclists. The planner's speed feeds the trip, so stopping for a pedestrian also moves the ETA.
+- **Infotainment:** home widgets over a big clock, navigation map with turn-by-turn and arrival time, music, cabin controls (seats, climate, doors), and Help and Pull over on the dock in every view.
+- **Voice assistant** ([`/api/cabin-assistant`](web/src/app/api/cabin-assistant/route.ts), Gemini): a waveform along the bottom that stays nearly flat when idle, follows your voice while listening, and moves while it replies. Requests turn into structured actions, and **each task becomes its own live widget**: a coffee order (received, then preparing, then ready by your arrival time), a table booking, sharing your ETA. It can also change the temperature and the music. Voice can't drive: "pull over" only opens the emergency sheet. If the model is unavailable, a keyword fallback keeps typed commands working. Partners (Corner Café, Harbor Table) are fictional and every order is simulated.
 
 ## Rider support copilot
 

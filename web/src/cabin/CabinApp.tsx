@@ -1,0 +1,161 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { useAnnouncements } from "../rider-app/announcer";
+import { useCabin } from "../rider-app/components/Cabin";
+import { ProfileProvider, useProfile } from "../rider-app/ProfileProvider";
+import { RideProvider, useRide } from "../rider-app/RideProvider";
+import { remainingM, CRUISE_MPS } from "../rider-app/trip";
+import { playlistById } from "../rider-app/music";
+import { AutonomyScreen } from "./AutonomyScreen";
+import { CabinProvider, useCabinUI } from "./CabinProvider";
+import { SCENARIOS, type ScenarioId } from "./drive";
+import { InfotainmentScreen, SUGGESTIONS } from "./InfotainmentScreen";
+import { useAssistant } from "./useAssistant";
+
+const W = 1000;
+const H = 625;
+
+export function CabinApp() {
+  return (
+    <RideProvider storageKey="copilot-rides:cabin:v1" timeScale={3}>
+      <ProfileProvider>
+        <CabinProvider>
+          <Cabin />
+        </CabinProvider>
+      </ProfileProvider>
+    </RideProvider>
+  );
+}
+
+// Renders a fixed 1000×625 design at whatever width is available, like a real fixed-size display.
+function Screen({ children, label }: { children: React.ReactNode; label: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(0);
+  useEffect(() => {
+    const el = box.current!;
+    const ro = new ResizeObserver(() => setScale(el.clientWidth / W));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <figure className="min-w-0 flex-1">
+      <div ref={box} className="relative w-full overflow-hidden rounded-[22px] border-[6px] border-[#0a0a0c] bg-black shadow-[0_30px_80px_rgba(0,0,0,0.6)] ring-1 ring-white/10" style={{ aspectRatio: `${W} / ${H}` }}>
+        {scale > 0 && (
+          <div className="absolute left-0 top-0 origin-top-left" style={{ width: W, height: H, transform: `scale(${scale})` }}>
+            {children}
+          </div>
+        )}
+      </div>
+      <figcaption className="mt-2 text-center text-xs text-slate-500">{label}</figcaption>
+    </figure>
+  );
+}
+
+function Cabin() {
+  const { state, ready } = useRide();
+  const { profile } = useProfile();
+  const { runActions } = useCabinUI();
+  useCabin();
+  const caption = useAnnouncements();
+  const assistant = useAssistant({
+    voiceOn: profile.announcements,
+    onActions: runActions,
+    context: () => {
+      const t = state.trip;
+      const list = playlistById(profile.music.playlistId);
+      return {
+        trip_status: state.phase,
+        destination: t?.destination.name ?? null,
+        minutes_left: t && ["in_trip", "pulling_over"].includes(state.phase) ? Math.round(remainingM(state) / CRUISE_MPS / 60) : null,
+        cabin_temp_f: profile.climate.current ?? null,
+        music: list ? `${profile.music.playing ? "playing" : "paused"}: ${list.name}` : "none",
+      };
+    },
+  });
+
+  return (
+    <div className="min-h-dvh bg-[radial-gradient(ellipse_at_top,rgba(56,189,248,0.10),transparent_60%)] px-4 py-6 sm:px-8">
+      <header className="mx-auto flex max-w-[1500px] flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="text-xs uppercase tracking-wider text-sky-300">Copilot Rides · in-car screens</div>
+          <h1 className="text-2xl font-semibold text-white">What the passenger sees inside the robotaxi</h1>
+        </div>
+        <nav className="flex gap-4 text-sm text-slate-400">
+          <Link href="/ride" className="hover:text-sky-300">Rider phone app</Link>
+          <Link href="/" className="hover:text-sky-300">Ops console</Link>
+        </nav>
+      </header>
+
+      <div className="mx-auto mt-5 flex max-w-[1500px] flex-col gap-5 xl:flex-row">
+        <Screen label="Autonomy display: what the car sees and what it intends to do">{ready ? <AutonomyScreen /> : null}</Screen>
+        <Screen label="Infotainment: navigation, music, tasks and voice assistant">{ready ? <InfotainmentScreen assistant={assistant} /> : null}</Screen>
+      </div>
+      {caption && (
+        <div className="fixed inset-x-0 bottom-5 z-50 flex justify-center px-4">
+          <div role="status" className="max-w-xl rounded-2xl border border-sky-400/30 bg-slate-950/95 px-4 py-2.5 text-sm text-sky-50 shadow-xl">🔈 {caption}</div>
+        </div>
+      )}
+
+      <div className="mx-auto mt-6 grid max-w-[1500px] gap-5 lg:grid-cols-3">
+        <DemoControls onSay={assistant.sendText} />
+        <Notes />
+      </div>
+    </div>
+  );
+}
+
+const SCENARIO_LABEL: Record<ScenarioId, string> = {
+  crosswalk: "🚶 Pedestrian crossing",
+  cyclist: "🚲 Cyclist in bike lane",
+  red_light: "🚦 Red light",
+  double_parked: "🚚 Double-parked van",
+  ambulance: "🚑 Ambulance behind",
+};
+
+function DemoControls({ onSay }: { onSay: (t: string) => void }) {
+  const { trigger, snap } = useCabinUI();
+  const { state } = useRide();
+  const driving = state.phase === "in_trip";
+  return (
+    <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-sm">
+      <h2 className="font-semibold text-white">Demo controls</h2>
+      <p className="mt-1 text-xs text-slate-400">
+        {driving ? "Road events also happen on their own during the ride. Trigger one now:" : "Pick a destination on the infotainment screen, fasten your seatbelt, and tap Start ride."}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {SCENARIOS.map((id) => (
+          <button key={id} onClick={() => trigger(id)} disabled={!driving || !!snap.scenario} className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35">
+            {SCENARIO_LABEL[id]}
+          </button>
+        ))}
+      </div>
+      <div className="mt-4 text-xs text-slate-400">Say to the assistant (or use the mic on the screen):</div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {SUGGESTIONS.map((s) => (
+          <button key={s} onClick={() => onSay(s)} className="rounded-full border border-sky-400/30 px-3 py-1.5 text-xs text-sky-100 hover:bg-sky-400/10">
+            “{s}”
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function Notes() {
+  return (
+    <section className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-sm text-slate-400 lg:col-span-2">
+      <h2 className="font-semibold text-white">Design decisions</h2>
+      <ul className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+        <li><b className="text-slate-200">Show intent, not just perception.</b> The blue path ends exactly where the car plans to stop, the object it&apos;s reacting to turns amber with a label, and a one-line reason explains every slowdown. Unexplained braking is the top source of rider anxiety.</li>
+        <li><b className="text-slate-200">Two screens, two jobs.</b> The autonomy display builds trust and stays glanceable; the infotainment screen is where riders spend their time. Safety actions (Pull over, Help) are on the dock on every tab.</li>
+        <li><b className="text-slate-200">Tested driving behaviour.</b> Each road scenario runs in a pure simulation with unit tests: no contact, braking under 2.5 m/s², never past a stop line while held, at least 1.5 m for cyclists.</li>
+        <li><b className="text-slate-200">The planner sets the trip speed.</b> Stopping for a pedestrian slows the same trip state machine the phone app uses, so the ETA and fare stay honest.</li>
+        <li><b className="text-slate-200">Voice can&apos;t drive.</b> The assistant handles tasks (coffee, table, ETA, climate, music). &quot;Pull over&quot; only opens the emergency sheet, where the rider confirms with a tap.</li>
+        <li><b className="text-slate-200">Each task becomes a widget</b> that updates live (order received → preparing → ready by your arrival time). Partners are fictional and everything is simulated.</li>
+      </ul>
+      <p className="text-xs text-slate-500">Inspired by Tesla&apos;s driving visualisation and Rivian&apos;s infotainment layout. Not affiliated with either.</p>
+    </section>
+  );
+}

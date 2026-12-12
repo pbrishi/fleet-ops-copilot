@@ -10,13 +10,16 @@ export class SilentRecordingError extends Error {
 }
 
 // Record from the microphone until stop() is called. Returns a WAV (16 kHz mono) as base64.
-export async function startRecording(maxMs = 20000) {
+// `onLevel` (optional) receives the live input level, 0-1, about 30 times a second (for waveforms).
+export async function startRecording(maxMs = 20000, onLevel?: (level: number) => void) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const stopMeter = onLevel ? meter(stream, onLevel) : () => {};
   const recorder = new MediaRecorder(stream);
   const chunks: Blob[] = [];
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const done = new Promise<string>((resolve, reject) => {
     recorder.onstop = async () => {
+      stopMeter();
       stream.getTracks().forEach((t) => t.stop());
       try {
         resolve(await toWavBase64(new Blob(chunks, { type: recorder.mimeType })));
@@ -35,10 +38,31 @@ export async function startRecording(maxMs = 20000) {
     },
     cancel: () => {
       clearTimeout(timer);
-      recorder.onstop = () => stream.getTracks().forEach((t) => t.stop());
+      recorder.onstop = () => {
+        stopMeter();
+        stream.getTracks().forEach((t) => t.stop());
+      };
       if (recorder.state === "recording") recorder.stop();
     },
     done,
+  };
+}
+
+function meter(stream: MediaStream, onLevel: (level: number) => void) {
+  const ctx = new AudioContext();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 512;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const buf = new Float32Array(analyser.fftSize);
+  const id = setInterval(() => {
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) sum += v * v;
+    onLevel(Math.min(1, Math.sqrt(sum / buf.length) * 8));
+  }, 33);
+  return () => {
+    clearInterval(id);
+    ctx.close().catch(() => {});
   };
 }
 

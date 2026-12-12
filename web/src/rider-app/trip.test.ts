@@ -196,3 +196,17 @@ describe("loading a ride saved by an older app version", () => {
     expect(migrateState({ ...requested }).phase).toBe("home");
   });
 });
+
+describe("driving system speed changes", () => {
+  it("can slow the car during a trip, but never above cruise", () => {
+    expect(run([{ type: "ADJUST_SPEED", mps: 2 }], inTrip).trip?.speedMps).toBe(2);
+    expect(run([{ type: "ADJUST_SPEED", mps: 99 }], inTrip).trip?.speedMps).toBeLessThanOrEqual(7.2);
+  });
+
+  it("is ignored outside a normal trip (e.g. while pulling over)", () => {
+    const pulling = run([{ type: "EMERGENCY_STOP" }], inTrip);
+    const after = run([{ type: "ADJUST_SPEED", mps: 7 }], pulling);
+    expect(after.trip?.speedMps).toBe(pulling.trip?.speedMps);
+    expect(run([{ type: "ADJUST_SPEED", mps: 3 }], boarding).trip?.speedMps).toBe(boarding.trip?.speedMps);
+  });
+});
