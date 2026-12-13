@@ -26,11 +26,11 @@ export function AutonomyScreen() {
   const { world, snap, speedOffset } = useCabinUI();
   const { state } = useRide();
   const canvas = useRef<HTMLCanvasElement>(null);
+  const view = useRef<View>({ hold: 0 });
 
   useEffect(() => {
     const el = canvas.current!;
     const ctx = el.getContext("2d")!;
-    const view: View = { hold: 0 };
     let raf = 0;
     const draw = (now: number) => {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -40,7 +40,7 @@ export function AutonomyScreen() {
         el.height = Math.round(h * dpr);
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawScene(ctx, w, h, world.current, now / 1000, view);
+      drawScene(ctx, w, h, world.current, now / 1000, view.current);
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
@@ -54,6 +54,12 @@ export function AutonomyScreen() {
   const left = remainingM(state);
   const next = driving && route ? nextManeuver(route, t!.travelledM) : null;
   const arriving = state.phase === "in_trip" && left < 350;
+  // Curve the drawn road into the next turn as the car reaches it (a city turn is roughly a 12 m radius
+  // seen from the chase camera; drawn gentler so it reads as a sweep, not a snap).
+  const turnSign = next && next.inM < 55 ? (next.direction === "right" ? 1 : next.direction === "straight" ? 0 : -1) : 0;
+  useEffect(() => {
+    view.current.bendTarget = turnSign / 38;
+  }, [turnSign]);
   const TurnIcon = arriving ? Flag : next ? TURN[next.direction] : ArrowUp;
   const blink = (side: -1 | 1) => (snap.hazards || snap.blinker === side ? "animate-[blink_0.9s_steps(2,start)_infinite] text-emerald-500" : "text-slate-300");
   const maxMph = SPEED_LIMIT_MPH + speedOffset;

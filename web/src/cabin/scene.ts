@@ -24,6 +24,8 @@ const hash = (n: number) => {
 // Values eased across frames so the view glides instead of snapping (Tesla's display never jumps).
 export interface View {
   last?: number;
+  bend?: number; // current road curvature drawn ahead of the car (1/m, + = curving right)
+  bendTarget?: number; // set by the screen from the next turn on the route
   camX?: number;
   pathEnd?: number;
   hold: number; // 0..1, how strongly the stop bar is shown
@@ -39,9 +41,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
   const camS = world.egoS - CAM_BACK;
   view.camX = view.camX === undefined ? world.egoX * 0.55 : view.camX + (world.egoX * 0.55 - view.camX) * ease(2.5);
   const camX = view.camX;
+  // Turns: the road ahead curves into the turn as the car approaches it and straightens out after,
+  // easing in and out over a couple of seconds.
+  view.bend = (view.bend ?? 0) + ((view.bendTarget ?? 0) - (view.bend ?? 0)) * ease(0.9);
+  const bend = view.bend;
   const cam = { x: camX, y: CAM_H, s: camS };
   const P = (x: number, y: number, s: number): Pt | null => {
-    const dx = x - camX;
+    const ahead = Math.max(0, s - world.egoS);
+    const dx = x + (bend * ahead * ahead) / 2 - camX;
     const dy = y - CAM_H;
     const dz = s - camS;
     const yc = dy * COS + dz * SIN;
@@ -287,7 +294,7 @@ function box(ctx: CanvasRenderingContext2D, P: Proj, camX: number, b: BoxSpec, c
 function shadow(ctx: CanvasRenderingContext2D, P: Proj, x: number, s: number, len: number, wid: number, alpha: number) {
   const pts = [P(x - wid / 2 - 0.2, 0, s - len / 2 - 0.2), P(x + wid / 2 + 0.2, 0, s - len / 2 - 0.2), P(x + wid / 2 + 0.2, 0, s + len / 2 + 0.2), P(x - wid / 2 - 0.2, 0, s + len / 2 + 0.2)];
   if (pts.some((p) => !p)) return;
-  ctx.globalAlpha = alpha * 0.45;
+  ctx.globalAlpha = alpha * 0.2;
   ctx.fillStyle = "#6b7280";
   ctx.beginPath();
   pts.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
@@ -352,6 +359,23 @@ const SEDAN: BodySpec = {
     { v: 2.3, w: 0.84, belt: 0.66, roof: 0.68, rw: 0.72 },
   ],
 };
+// Our car: a large coupé SUV in the spirit of the Audi Q8 (designed at 5.0 x 2.0 x 1.7 m). High
+// shoulder line, short glasshouse, a steeply raked rear window ending in a roof spoiler, and broad
+// haunches over big wheels.
+const COUPE_SUV: BodySpec = {
+  length: 5.0, width: 2.0, height: 1.7, base: 0.22, wheelR: 0.38, wheels: [-1.5, 1.5],
+  stations: [
+    { v: -2.5, w: 0.9, belt: 1.0, roof: 1.02, rw: 0.8, next: "paint" },
+    { v: -2.4, w: 0.99, belt: 1.05, roof: 1.12, rw: 0.84, next: "paint" }, // spoiler lip
+    { v: -2.22, w: 1.0, belt: 1.06, roof: 1.16, rw: 0.8, next: "glass_top" },
+    { v: -1.2, w: 1.0, belt: 1.07, roof: 1.66, rw: 0.7, next: "cabin" },
+    { v: 0.5, w: 1.0, belt: 1.05, roof: 1.7, rw: 0.72, next: "glass_top" },
+    { v: 1.45, w: 1.0, belt: 1.0, roof: 1.08, rw: 0.84, next: "paint" },
+    { v: 2.3, w: 0.98, belt: 0.92, roof: 0.95, rw: 0.86, next: "paint" },
+    { v: 2.5, w: 0.9, belt: 0.78, roof: 0.8, rw: 0.8 },
+  ],
+};
+
 // Box van / ambulance module: tall cargo body, short sloped cab nose.
 const VAN: BodySpec = {
   length: 5.6, width: 2.1, height: 2.4, base: 0.25, wheelR: 0.36, wheels: [-1.75, 1.85],
@@ -370,6 +394,7 @@ interface Look {
   glass?: string;
   glassRoof?: boolean;
   tail?: string; // rear light colour
+  lightBar?: boolean; // full-width rear light bar on a black band (Audi-style)
 }
 
 // Outline of one cross-section as (u across, y up), going around from lower right.
@@ -398,6 +423,33 @@ interface Face {
   pts: V3[];
   color: Rgb;
   emissive?: boolean;
+}
+
+// Back-face culls (normals point away from `centre`), sorts far to near, shades and fills.
+function drawFaces(ctx: CanvasRenderingContext2D, P: Proj, cam: Cam, faces: Face[], centre: V3, glass: Rgb) {
+  const visible: { face: Face; n: V3; d: number }[] = [];
+  for (const face of faces) {
+    let n = newell(face.pts);
+    const c = face.pts.reduce<V3>((m, p) => [m[0] + p[0] / face.pts.length, m[1] + p[1] / face.pts.length, m[2] + p[2] / face.pts.length], [0, 0, 0]);
+    if (dot(n, [c[0] - centre[0], c[1] - centre[1], c[2] - centre[2]]) < 0) n = [-n[0], -n[1], -n[2]];
+    const toCam: V3 = [cam.x - c[0], cam.y - c[1], cam.s - c[2]];
+    if (dot(n, toCam) <= 0) continue;
+    visible.push({ face, n, d: Math.hypot(...toCam) });
+  }
+  visible.sort((a, b) => b.d - a.d);
+  for (const { face, n } of visible) {
+    const pts = face.pts.map((p) => P(p[0], p[1], p[2]));
+    if (pts.some((p) => !p)) continue;
+    const color = face.emissive ? `rgb(${face.color.join(",")})` : shade(face.color, n, face.color === glass ? 0.75 : 0.5);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color; // hides hairline seams between faces
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
 }
 
 // Draws a vehicle body at (x, s) heading along `fwd` (a unit vector in x/s).
@@ -433,51 +485,60 @@ function vehicleBody(ctx: CanvasRenderingContext2D, P: Proj, cam: Cam, spec: Bod
   faces.push({ pts: rings.at(-1)!.map(([u, y]) => W(u, y, last.v)), color: paint });
 
   // Tail lights and headlights sit just proud of the end caps.
+  const tail = rgb(look.tail ?? "#a31d1d");
+  const rearQuad = (u0: number, u1: number, y0: number, y1: number): V3[] => [W(u0, y0, first.v - 0.02), W(u1, y0, first.v - 0.02), W(u1, y1, first.v - 0.02), W(u0, y1, first.v - 0.02)];
+  if (look.lightBar) {
+    const top = first.belt - 0.06;
+    faces.push({ pts: rearQuad(-first.w * 0.95, first.w * 0.95, top - 0.24, top), color: rgb("#121418"), emissive: true }); // black band
+    faces.push({ pts: rearQuad(-first.w * 0.93, first.w * 0.93, top - 0.1, top - 0.04), color: tail, emissive: true }); // the bar
+    for (const side of [-1, 1]) faces.push({ pts: rearQuad(side * first.w * 0.5, side * first.w * 0.94, top - 0.19, top - 0.04), color: tail, emissive: true });
+    faces.push({ pts: rearQuad(-first.w * 0.9, first.w * 0.9, spec.base, spec.base + 0.2), color: rgb("#16191e"), emissive: true }); // diffuser
+  } else {
+    for (const side of [-1, 1]) {
+      const tl = first.belt - 0.08;
+      faces.push({ pts: rearQuad(side * first.w * 0.5, side * first.w * 0.92, tl - 0.13, tl), color: tail, emissive: true });
+    }
+  }
   for (const side of [-1, 1]) {
-    const tl = first.belt - 0.08;
-    faces.push({ pts: [W(side * first.w * 0.5, tl - 0.13, first.v - 0.02), W(side * first.w * 0.92, tl - 0.13, first.v - 0.02), W(side * first.w * 0.92, tl, first.v - 0.02), W(side * first.w * 0.5, tl, first.v - 0.02)], color: rgb(look.tail ?? "#a31d1d"), emissive: true });
     const hl = last.belt - 0.1;
     faces.push({ pts: [W(side * last.w * 0.5, hl - 0.1, last.v + 0.02), W(side * last.w * 0.9, hl - 0.1, last.v + 0.02), W(side * last.w * 0.9, hl, last.v + 0.02), W(side * last.w * 0.5, hl, last.v + 0.02)], color: rgb("#e8edf3"), emissive: true });
   }
 
-  const visible: { face: Face; n: V3; d: number }[] = [];
-  for (const face of faces) {
-    let n = newell(face.pts);
-    const c = face.pts.reduce<V3>((m, p) => [m[0] + p[0] / face.pts.length, m[1] + p[1] / face.pts.length, m[2] + p[2] / face.pts.length], [0, 0, 0]);
-    if (dot(n, [c[0] - centre[0], c[1] - centre[1], c[2] - centre[2]]) < 0) n = [-n[0], -n[1], -n[2]];
-    const toCam: V3 = [cam.x - c[0], cam.y - c[1], cam.s - c[2]];
-    if (dot(n, toCam) <= 0) continue;
-    visible.push({ face, n, d: Math.hypot(...toCam) });
-  }
-  visible.sort((a, b) => b.d - a.d);
-
   ctx.globalAlpha = alpha;
   ctx.lineJoin = "round";
-  for (const { face, n } of visible) {
-    const pts = face.pts.map((p) => P(p[0], p[1], p[2]));
-    if (pts.some((p) => !p)) continue;
-    const color = face.emissive ? `rgb(${face.color.join(",")})` : shade(face.color, n, face.color === glass ? 0.75 : 0.5);
-    ctx.fillStyle = color;
-    ctx.strokeStyle = color; // hides hairline seams between faces
-    ctx.lineWidth = 0.6;
-    ctx.beginPath();
-    pts.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  }
 
-  // Wheels on whichever side faces the camera (the body is convex, so they're never hidden).
+  // Tyres first: the body hides their tops, they show below the bumpers and in the arches.
+  const tyre = rgb("#121417");
+  const tw = 0.28 / ku;
+  for (const wv of spec.wheels) {
+    for (const side of [-1, 1]) {
+      const u1 = side * (first.w + 0.01);
+      const u0 = side * (first.w + 0.01 - tw);
+      const r = spec.wheelR / ky;
+      const v0 = wv - (spec.wheelR * 0.92) / kv;
+      const v1 = wv + (spec.wheelR * 0.92) / kv;
+      const box: V3[][] = [
+        [W(u0, 0, v0), W(u1, 0, v0), W(u1, 2 * r, v0), W(u0, 2 * r, v0)],
+        [W(u0, 0, v1), W(u1, 0, v1), W(u1, 2 * r, v1), W(u0, 2 * r, v1)],
+        [W(u1, 0, v0), W(u1, 0, v1), W(u1, 2 * r, v1), W(u1, 2 * r, v0)],
+        [W(u0, 0, v0), W(u0, 0, v1), W(u0, 2 * r, v1), W(u0, 2 * r, v0)],
+      ];
+      drawFaces(ctx, P, cam, box.map((pts) => ({ pts, color: tyre })), W((u0 + u1) / 2, r, wv), glass);
+    }
+  }
+  drawFaces(ctx, P, cam, faces, centre, glass);
+
+  // Rims on whichever side faces the camera (the body is convex, so they're never hidden).
   for (const side of [-1, 1]) {
     const hub = W(side * (first.w + 0.03), spec.wheelR, 0);
     const n: V3 = [side * right[0], 0, side * right[1]];
     if (dot(n, [cam.x - hub[0], cam.y - hub[1], cam.s - hub[2]]) <= 0) continue;
     for (const wv of spec.wheels) {
-      for (const [r, color] of [[spec.wheelR, "#0b0d10"], [spec.wheelR * 0.55, "#5b6270"]] as const) {
+      for (const [r, color] of [[spec.wheelR, "#0b0d10"], [spec.wheelR * 0.62, "#7b828d"], [spec.wheelR * 0.16, "#3a3f47"]] as const) {
         const pts: (Pt | null)[] = [];
-        for (let k = 0; k < 14; k++) {
-          const ang = (k / 14) * Math.PI * 2;
-          const p = W(side * (first.w + 0.03), spec.wheelR + (Math.sin(ang) * r) / ky, wv + (Math.cos(ang) * r) / kv);
+        for (let k = 0; k < 16; k++) {
+          const ang = (k / 16) * Math.PI * 2;
+          const p = W(side * (first.w + 0.03), spec.wheelR / ky + (Math.sin(ang) * r) / ky, wv + (Math.cos(ang) * r) / kv);
           pts.push(P(p[0], p[1], p[2]));
         }
         if (pts.some((p) => !p)) continue;
@@ -721,7 +782,10 @@ function egoCar(ctx: CanvasRenderingContext2D, P: Proj, cam: Cam, w: World, blin
     ctx.fill();
   }
   const braking = w.decision.targetV < w.egoV - 0.2 || (w.egoV < 0.1 && w.decision.kind !== "parked");
-  vehicleBody(ctx, P, cam, SEDAN, EGO, x, s, [0, 1], { paint: "#26324a", glass: "#0f141d", glassRoof: true, tail: braking ? "#ff2a2a" : "#8f1d1d" }, 1);
+  // The body points where the car is actually going, so a lane change shows as a gentle yaw.
+  const sp = Math.hypot(w.egoVx, w.egoV);
+  const fwd: [number, number] = sp > 0.3 ? [w.egoVx / sp, w.egoV / sp] : [0, 1];
+  vehicleBody(ctx, P, cam, COUPE_SUV, EGO, x, s, fwd, { paint: "#6a7380", glass: "#0e1218", tail: braking ? "#ff2626" : "#9b1c1c", lightBar: true }, 1);
   // Turn signal when changing lateral position (intent), hazards when pulling over.
   const dx = w.decision.targetX - w.egoX;
   const hazards = w.decision.kind === "pull_over" || (w.decision.kind === "ambulance" && w.egoV < 0.5);

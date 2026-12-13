@@ -86,7 +86,7 @@ export function InfotainmentScreen({ assistant }: { assistant: ReturnType<typeof
             </div>
           )}
         </div>
-        <div className="h-7 shrink-0">
+        <div className="h-7 shrink-0 bg-[#0b0d12]">
           <Wave state={assistant.state} level={assistant.level} />
         </div>
         <Dock tab={tab} setTab={setTab} assistant={assistant} onHelp={() => setSheet("chat")} onEmergency={() => setSheet("emergency")} />
@@ -112,7 +112,7 @@ function Rail({ now }: { now: Date | null }) {
   const name = useMemo(() => (typeof window === "undefined" ? "R" : riderName()), []);
   const unlock = () => dispatch(doors === "locked" ? { type: "UNLOCK" } : { type: "NOTIFY", text: "Doors lock automatically when the ride starts." });
   return (
-    <div className="flex w-[64px] shrink-0 flex-col items-center gap-4 bg-black/40 py-4 text-slate-300">
+    <div className="relative z-10 flex w-[64px] shrink-0 flex-col items-center gap-4 border-r border-white/[0.06] bg-[#0b0d12] py-4 text-slate-300">
       <div className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-700 text-[13px] font-semibold text-white">{name.slice(0, 2).toUpperCase()}</div>
       <div className="text-center leading-tight">
         <div className="text-[13px] font-semibold text-white tabular-nums">{now ? clock(now).replace(/\s?[AP]M/, "") : "--:--"}</div>
@@ -141,7 +141,7 @@ function HomeTab({ now, onSuggestion }: { now: Date | null; onSuggestion: (t: st
   return (
     <div className="absolute inset-0">
       <Scenery />
-      <div className="pointer-events-none absolute right-[70px] top-1/2 -translate-y-1/2 text-right font-light leading-[0.86] text-white/90 [font-size:190px] tabular-nums">
+      <div className="pointer-events-none absolute right-[64px] top-1/2 -translate-y-1/2 text-right font-extralight leading-[0.86] tracking-tight text-white/95 [font-size:180px] [text-shadow:0_4px_40px_rgba(0,0,0,0.35)] tabular-nums">
         <div>{hh}</div>
         <div>{mm}</div>
       </div>
@@ -159,39 +159,22 @@ function HomeTab({ now, onSuggestion }: { now: Date | null; onSuggestion: (t: st
   );
 }
 
+// Wallpaper: a photo, as in Rivian's and Tesla's home screens, darkened where widgets and the clock sit.
+// "Golden Gate Bridge, San Francisco Bay", Wikimedia Commons, CC0.
 function Scenery() {
   return (
-    <svg className="absolute inset-0 h-full w-full" viewBox="0 0 900 520" preserveAspectRatio="xMidYMid slice" aria-hidden>
-      <defs>
-        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#1e5f74" />
-          <stop offset="0.55" stopColor="#3f8fa0" />
-          <stop offset="1" stopColor="#123a4a" />
-        </linearGradient>
-        <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#2c7487" />
-          <stop offset="1" stopColor="#0d2f3d" />
-        </linearGradient>
-      </defs>
-      <rect width="900" height="520" fill="url(#sky)" />
-      <circle cx="420" cy="150" r="46" fill="#e8d29a" opacity="0.85" />
-      <path d="M0 300 L90 220 L170 260 L260 170 L340 240 L430 190 L520 250 L610 160 L700 230 L800 180 L900 240 L900 330 L0 330 Z" fill="#2b6f80" opacity="0.8" />
-      <path d="M0 320 L120 270 L230 300 L330 255 L460 305 L580 265 L700 300 L820 260 L900 290 L900 340 L0 340 Z" fill="#1d5566" />
-      {/* Golden Gate silhouette */}
-      <g stroke="#0f3542" strokeWidth="5" fill="none" opacity="0.9">
-        <path d="M520 330 L520 230 M640 330 L640 230" />
-        <path d="M430 300 Q520 225 520 232 Q580 300 640 232 Q660 260 760 300" strokeWidth="2.5" />
-        <path d="M420 318 L780 318" strokeWidth="4" />
-      </g>
-      <rect y="335" width="900" height="185" fill="url(#water)" />
-      <circle cx="420" cy="380" r="30" fill="#e8d29a" opacity="0.18" />
-      <path d="M0 470 Q200 440 420 470 T900 460 L900 520 L0 520 Z" fill="#0a2530" />
-    </svg>
+    <div className="absolute inset-0" aria-hidden>
+      {/* eslint-disable-next-line @next/next/no-img-element -- static export, fixed-size screen */}
+      <img src="/cabin/golden-gate.jpg" alt="" className="absolute inset-0 h-full w-full object-cover object-[60%_50%]" />
+      <div className="absolute inset-0 bg-gradient-to-r from-black/55 via-black/10 to-black/35" />
+      <div className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/60 to-transparent" />
+    </div>
   );
 }
 
-const card = "rounded-2xl bg-white text-slate-900 shadow-xl";
-const darkCard = "rounded-2xl bg-slate-900/80 text-white shadow-xl backdrop-blur";
+// Panels are smoked glass over the wallpaper, like a production car UI rather than web cards.
+const card = "rounded-[22px] bg-black/40 text-white ring-1 ring-inset ring-white/10 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.25)]";
+const darkCard = card;
 
 function TripWidget() {
   const { state, dispatch } = useRide();
@@ -206,23 +189,23 @@ function TripWidget() {
     const mine = t.seats[RIDER_SEAT];
     return (
       <div className={`${card} p-4`}>
-        <div className="text-[11px] font-medium uppercase tracking-wider text-sky-700">Welcome aboard · {t.vehicle?.id}</div>
+        <div className="text-[11px] font-medium uppercase tracking-wider text-sky-300">Welcome aboard · {t.vehicle?.id}</div>
         <div className="mt-0.5 text-[17px] font-semibold">To {t.destination.name}</div>
-        <div className="text-[12px] text-slate-500">About {t.quote.minutes} min · {usd(t.quote.fare)}</div>
-        <div className={`mt-3 rounded-xl px-3 py-2 text-[12px] ${ready ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>
+        <div className="text-[12px] text-white/55">About {t.quote.minutes} min · {usd(t.quote.fare)}</div>
+        <div className={`mt-3 rounded-xl px-3 py-2 text-[12px] ${ready ? "bg-emerald-400/15 text-emerald-200" : "bg-amber-400/15 text-amber-200"}`}>
           {ready ? "Everyone's buckled. Ready when you are." : `Waiting for ${waiting} seatbelt${waiting === 1 ? "" : "s"}.`}
         </div>
         <div className="mt-3 flex gap-2">
           {!mine.belted && (
-            <button onClick={() => dispatch({ type: "BELT", seat: RIDER_SEAT })} aria-label="Fasten my seatbelt (demo)" className="flex-1 rounded-full border border-slate-300 py-2 text-[13px] font-medium">
+            <button onClick={() => dispatch({ type: "BELT", seat: RIDER_SEAT })} aria-label="Fasten my seatbelt (demo)" className="flex-1 rounded-full border border-white/20 py-2 text-[13px] font-medium">
               Fasten seatbelt
             </button>
           )}
-          <button onClick={() => dispatch({ type: "START" })} disabled={!ready} aria-label="Start ride" className="flex-1 rounded-full bg-sky-600 py-2 text-[13px] font-semibold text-white disabled:bg-slate-200 disabled:text-slate-400">
+          <button onClick={() => dispatch({ type: "START" })} disabled={!ready} aria-label="Start ride" className="flex-1 rounded-full bg-sky-500 py-2 text-[13px] font-semibold text-white disabled:bg-white/15 disabled:text-white/40">
             Start ride
           </button>
         </div>
-        <p className="mt-2 text-[10px] text-slate-400">Seat sensors are simulated: tap Fasten, or add passengers on the Car tab.</p>
+        <p className="mt-2 text-[10px] text-white/40">Seat sensors are simulated: tap Fasten, or add passengers on the Car tab.</p>
       </div>
     );
   }
@@ -234,13 +217,13 @@ function TripWidget() {
     return (
       <div className={`${card} p-4`}>
         <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-sky-700">{state.phase === "pulling_over" ? "Pulling over" : "On the way"}</span>
-          <span className="text-[12px] text-slate-500">{now ? `Arrive ${clock(arrivalTime(state))}` : ""}</span>
+          <span className="text-[11px] font-medium uppercase tracking-wider text-sky-300">{state.phase === "pulling_over" ? "Pulling over" : "On the way"}</span>
+          <span className="text-[12px] text-white/55">{now ? `Arrive ${clock(arrivalTime(state))}` : ""}</span>
         </div>
         <div className="mt-0.5 text-[17px] font-semibold">{t.destination.name}</div>
-        <div className="text-[12px] text-slate-500">{mins} min · {formatDistance(remainingM(state))}</div>
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-200">
-          <div className="h-full rounded-full bg-sky-600 transition-[width] duration-1000" style={{ width: `${pct}%` }} />
+        <div className="text-[12px] text-white/55">{mins} min · {formatDistance(remainingM(state))}</div>
+        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/15">
+          <div className="h-full rounded-full bg-sky-500 transition-[width] duration-1000" style={{ width: `${pct}%` }} />
         </div>
       </div>
     );
@@ -284,16 +267,16 @@ function StartRideWidget() {
   };
   return (
     <div className={`${card} p-4`}>
-      <div className="text-[11px] font-medium uppercase tracking-wider text-sky-700">Demo · you&apos;re in the car at {RIDER_HOME.name}</div>
+      <div className="text-[11px] font-medium uppercase tracking-wider text-sky-300">Demo · you&apos;re in the car at {RIDER_HOME.name}</div>
       <div className="mt-0.5 text-[17px] font-semibold">Where are we going?</div>
-      <ul className="mt-2 divide-y divide-slate-100">
+      <ul className="mt-2 divide-y divide-white/10">
         {SUGGESTED_PLACES.slice(0, 4).map((p) => (
           <li key={p.id}>
             <button onClick={() => start(p)} disabled={!!busy} aria-label={`Ride to ${p.name}`} className="flex w-full items-center gap-3 py-2 text-left disabled:opacity-50">
               <span className="text-xl">{p.emoji}</span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium">{p.name}</span>
-                <span className="block text-[11px] text-slate-500">{busy === p.id ? "Getting route…" : `${quoteFor(p).minutes} min · ${usd(quoteFor(p).fare)}`}</span>
+                <span className="block text-[11px] text-white/55">{busy === p.id ? "Getting route…" : `${quoteFor(p).minutes} min · ${usd(quoteFor(p).fare)}`}</span>
               </span>
             </button>
           </li>
@@ -314,18 +297,18 @@ function CompleteWidget() {
   };
   return (
     <div className={`${card} p-4`}>
-      <div className="text-[11px] font-medium uppercase tracking-wider text-emerald-700">Trip complete</div>
+      <div className="text-[11px] font-medium uppercase tracking-wider text-emerald-300">Trip complete</div>
       <div className="mt-0.5 text-[17px] font-semibold">{state.phase === "payment" ? "Charging your card…" : `${usd(t.finalFare ?? t.quote.fare)} charged`}</div>
-      <div className="text-[12px] text-slate-500">Receipt in the Copilot Rides app. Don&apos;t forget your belongings.</div>
+      <div className="text-[12px] text-white/55">Receipt in the Copilot Rides app. Don&apos;t forget your belongings.</div>
       <div className="mt-3 flex items-center gap-1" role="radiogroup" aria-label="Rate your ride">
         {[1, 2, 3, 4, 5].map((n) => (
           <button key={n} onClick={() => rate(n)} role="radio" aria-checked={stars === n} aria-label={`${n} star${n > 1 ? "s" : ""}`} className={`text-2xl ${n <= stars ? "text-amber-400" : "text-slate-300"}`}>
             ★
           </button>
         ))}
-        {stars > 0 && <span className="ml-2 text-[12px] text-emerald-700">Thanks!</span>}
+        {stars > 0 && <span className="ml-2 text-[12px] text-emerald-300">Thanks!</span>}
       </div>
-      <button onClick={() => dispatch({ type: "DONE" })} disabled={state.phase !== "complete"} className="mt-3 w-full rounded-full bg-sky-600 py-2 text-[13px] font-semibold text-white disabled:opacity-40">
+      <button onClick={() => dispatch({ type: "DONE" })} disabled={state.phase !== "complete"} className="mt-3 w-full rounded-full bg-sky-500 py-2 text-[13px] font-semibold text-white disabled:opacity-40">
         Start another ride
       </button>
     </div>
@@ -347,7 +330,7 @@ function NowPlayingWidget() {
       </button>
       <div className="min-w-0 flex-1">
         <div className="truncate text-[14px] font-medium">{track?.title ?? "Your music"}</div>
-        <div className="truncate text-[11px] text-slate-400">{track ? `${track.artist} · ${list!.name}` : "Tap play to start a playlist"}</div>
+        <div className="truncate text-[11px] text-white/40">{track ? `${track.artist} · ${list!.name}` : "Tap play to start a playlist"}</div>
       </div>
       <button onClick={toggle} aria-label={m.playing ? "Pause" : "Play"} className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15">
         {m.playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 translate-x-px fill-current" />}
@@ -378,34 +361,34 @@ function TaskWidget({ task }: { task: Task }) {
       <div className="flex items-center gap-2">
         <span className={`flex h-6 w-6 items-center justify-center rounded-full text-white ${head.color}`}>{head.icon}</span>
         <span className="flex-1 truncate text-[13px] font-semibold">{head.title}</span>
-        <span className="text-[11px] text-slate-500">{head.brand}</span>
-        <button onClick={() => dismissTask(task.id)} aria-label="Dismiss" className="text-slate-400 hover:text-slate-700">
+        <span className="text-[11px] text-white/55">{head.brand}</span>
+        <button onClick={() => dismissTask(task.id)} aria-label="Dismiss" className="text-white/40 hover:text-white/75">
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
       <div className="mt-2 flex gap-1">
         {Array.from({ length: st.steps }, (_, i) => (
-          <span key={i} className={`h-1 flex-1 rounded-full ${i <= st.step ? "bg-emerald-600" : "bg-slate-200"}`} />
+          <span key={i} className={`h-1 flex-1 rounded-full ${i <= st.step ? "bg-emerald-400" : "bg-white/15"}`} />
         ))}
       </div>
       {task.kind === "coffee" ? (
-        <div className="mt-2.5 rounded-xl bg-slate-100 p-2.5">
+        <div className="mt-2.5 rounded-xl bg-white/10 p-2.5">
           <div className="text-[13px] font-semibold">
             {task.items!.length} item{task.items!.length > 1 ? "s" : ""} · {st.done ? "Ready now" : readyBy ? `Ready by ${readyBy}` : st.label}
           </div>
           <div className="mt-2 flex gap-2">
             {task.items!.map((i) => (
-              <div key={i} className="flex w-[70px] flex-col items-center rounded-lg bg-white p-1.5 text-center">
+              <div key={i} className="flex w-[70px] flex-col items-center rounded-xl bg-white/[0.07] p-1.5 text-center">
                 <span className="text-2xl">{/muffin|croissant/i.test(i) ? "🧁" : /tea/i.test(i) ? "🍵" : "☕"}</span>
-                <span className="mt-0.5 line-clamp-2 text-[10px] leading-tight text-slate-600">{i}</span>
+                <span className="mt-0.5 line-clamp-2 text-[10px] leading-tight text-white/65">{i}</span>
               </div>
             ))}
           </div>
         </div>
       ) : (
-        <div className="mt-2 text-[12px] text-slate-600">{head.sub}</div>
+        <div className="mt-2 text-[12px] text-white/65">{head.sub}</div>
       )}
-      <div className="mt-1.5 text-[10px] text-slate-400">Simulated · {task.kind === "coffee" ? `${COFFEE_SHOP} is a fictional partner` : task.kind === "reservation" ? `${RESTAURANT} is fictional` : "no message is sent"}</div>
+      <div className="mt-1.5 text-[10px] text-white/40">Simulated · {task.kind === "coffee" ? `${COFFEE_SHOP} is a fictional partner` : task.kind === "reservation" ? `${RESTAURANT} is fictional` : "no message is sent"}</div>
     </div>
   );
 }
@@ -624,13 +607,12 @@ function Dock({ tab, setTab, assistant, onHelp, onEmergency }: { tab: Tab; setTa
   const listening = assistant.state === "listening";
   const canEmergency = ["in_trip", "pulling_over", "stopped_safe"].includes(state.phase);
   return (
-    <div className="flex h-[58px] shrink-0 items-center gap-3 bg-black/60 px-3">
+    <div className="flex h-[58px] shrink-0 items-center gap-3 border-t border-white/[0.06] bg-[#0b0d12] px-3">
       <TempPill label="AUTO" />
       <div className="flex flex-1 items-center justify-center gap-1">
         {tabs.map(({ id, icon: Icon, label }) => (
-          <button key={id} onClick={() => setTab(id)} aria-label={label} aria-current={tab === id} className="relative flex h-11 w-12 items-center justify-center text-slate-300">
-            <Icon className={`h-[22px] w-[22px] ${tab === id ? "text-white" : ""}`} />
-            {tab === id && <span className="absolute bottom-0.5 h-0.5 w-5 rounded-full bg-amber-400" />}
+          <button key={id} onClick={() => setTab(id)} aria-label={label} aria-current={tab === id} className={`relative flex h-10 w-14 items-center justify-center rounded-full transition-colors ${tab === id ? "bg-white/[0.12] text-white" : "text-slate-400 hover:text-slate-200"}`}>
+            <Icon className="h-[21px] w-[21px]" strokeWidth={1.75} />
           </button>
         ))}
         <span className="mx-2 h-6 w-px bg-white/15" />

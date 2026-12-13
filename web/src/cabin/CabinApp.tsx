@@ -40,15 +40,14 @@ function Screen({ children, label }: { children: React.ReactNode; label: string 
     return () => ro.disconnect();
   }, []);
   return (
-    <figure className="min-w-0 flex-1">
-      <div ref={box} className="relative w-full overflow-hidden rounded-[22px] border-[6px] border-[#0a0a0c] bg-black shadow-[0_30px_80px_rgba(0,0,0,0.6)] ring-1 ring-white/10" style={{ aspectRatio: `${W} / ${H}` }}>
+    <figure className="min-w-0 flex-1" aria-label={label}>
+      <div ref={box} className="relative w-full overflow-hidden rounded-[12px] bg-black" style={{ aspectRatio: `${W} / ${H}` }}>
         {scale > 0 && (
           <div className="absolute left-0 top-0 origin-top-left" style={{ width: W, height: H, transform: `scale(${scale})` }}>
             {children}
           </div>
         )}
       </div>
-      <figcaption className="mt-2 text-center text-xs text-slate-500">{label}</figcaption>
     </figure>
   );
 }
@@ -88,9 +87,13 @@ function Cabin() {
         </nav>
       </header>
 
-      <div className="mx-auto mt-5 flex max-w-[1500px] flex-col gap-5 xl:flex-row">
+      <Dashboard>
         <Screen label="Autonomy display: what the car sees and what it intends to do">{ready ? <AutonomyScreen /> : null}</Screen>
         <Screen label="Infotainment: navigation, music, tasks and voice assistant">{ready ? <InfotainmentScreen assistant={assistant} /> : null}</Screen>
+      </Dashboard>
+      <div className="mx-auto mt-2 hidden max-w-[1500px] grid-cols-2 gap-5 px-10 text-center text-xs text-slate-500 xl:grid">
+        <span>Autonomy display: what the car sees and what it intends to do</span>
+        <span>Infotainment: navigation, music, tasks and voice assistant</span>
       </div>
       {caption && (
         <div className="fixed inset-x-0 bottom-5 z-50 flex justify-center px-4">
@@ -102,6 +105,26 @@ function Cabin() {
         <DemoControls onSay={assistant.sendText} />
         <Notes />
       </div>
+    </div>
+  );
+}
+
+// The two displays set flush into one black glass panel across the dash (as in the Audi Q8 / A8
+// interior), under a vent strip and over a thin aluminium trim line.
+function Dashboard({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="relative mx-auto mt-5 max-w-[1500px] overflow-hidden rounded-[40px_40px_26px_26px] bg-[linear-gradient(180deg,#202227_0%,#15161a_38%,#0c0d10_100%)] px-3 pb-6 pt-4 shadow-[0_40px_120px_rgba(0,0,0,0.7)] ring-1 ring-white/[0.06] sm:px-6">
+      {/* Leather top with a stitched seam */}
+      <div className="pointer-events-none absolute inset-x-12 top-2.5 border-t border-dashed border-white/[0.09]" />
+      {/* Air vent slats */}
+      <div className="mx-auto mb-3 h-2.5 w-[86%] rounded-full bg-[repeating-linear-gradient(90deg,#08090b_0_3px,#26282d_3px_7px)] opacity-80" />
+      {/* Black glass panel */}
+      <div className="relative rounded-[18px] bg-black p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_0_rgba(0,0,0,0.6)] ring-1 ring-white/[0.08]">
+        <div className="flex flex-col gap-2 xl:flex-row">{children}</div>
+        <div className="pointer-events-none absolute inset-0 rounded-[18px] bg-[linear-gradient(112deg,rgba(255,255,255,0.07)_0%,rgba(255,255,255,0.015)_22%,transparent_40%,transparent_78%,rgba(255,255,255,0.035)_100%)]" />
+      </div>
+      {/* Aluminium trim */}
+      <div className="mx-auto mt-4 h-[2px] w-[92%] rounded-full bg-gradient-to-r from-transparent via-slate-300/45 to-transparent" />
     </div>
   );
 }
@@ -155,7 +178,7 @@ function Notes() {
         <li><b className="text-slate-200">Voice can&apos;t drive.</b> The assistant handles tasks (coffee, table, ETA, climate, music). &quot;Pull over&quot; only opens the emergency sheet, where the rider confirms with a tap.</li>
         <li><b className="text-slate-200">Each task becomes a widget</b> that updates live (order received → preparing → ready by your arrival time). Partners are fictional and everything is simulated.</li>
       </ul>
-      <p className="text-xs text-slate-500">Inspired by Tesla&apos;s driving visualisation and Rivian&apos;s infotainment layout. Not affiliated with either.</p>
+      <p className="text-xs text-slate-500">Home wallpaper: &ldquo;Golden Gate Bridge, San Francisco Bay&rdquo; (Wikimedia Commons, CC0). Inspired by Tesla&apos;s driving visualisation, Rivian&apos;s infotainment layout, and the Audi Q8&apos;s shape and dashboard. Not affiliated with any of them.</p>
     </section>
   );
 }

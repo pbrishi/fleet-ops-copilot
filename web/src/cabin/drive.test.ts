@@ -80,6 +80,24 @@ describe("driving scenarios", () => {
     expect(minGap).toBeGreaterThanOrEqual(1.5);
   });
 
+  it("changes lanes smoothly: gentle sideways acceleration, no overshoot", () => {
+    let w: World = { ...createWorld(7, false), egoV: CRUISE };
+    for (let i = 0; i < 60; i++) w = step(w, DT, driving);
+    w = startScenario(w, "double_parked");
+    let maxLatAccel = 0;
+    let minX = 0;
+    while (w.scenario) {
+      const prev = w;
+      w = step(w, DT, driving);
+      maxLatAccel = Math.max(maxLatAccel, Math.abs(w.egoVx - prev.egoVx) / DT);
+      minX = Math.min(minX, w.egoX);
+    }
+    expect(minX).toBeLessThan(-2); // it did go around the van
+    expect(minX).toBeGreaterThanOrEqual(-2.3 - 0.02); // and never swung past its target line
+    // Steering eases sideways speed in and out; braking can shrink it a little faster.
+    expect(maxLatAccel).toBeLessThanOrEqual(0.7 + 0.35 * COMFORT_DECEL + 1e-6);
+  });
+
   it("pulls to the curb and stops for an ambulance", () => {
     const { log } = runScenario("ambulance");
     expect(log.kinds.has("ambulance")).toBe(true);

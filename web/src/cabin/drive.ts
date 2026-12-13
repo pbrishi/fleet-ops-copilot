@@ -23,10 +23,11 @@ const MPS_PER_MPH = 0.44704;
 export const clampOffset = (mph: number) => Math.min(MAX_OFFSET_MPH, Math.max(0, Math.round(mph)));
 export const cruiseMps = (offsetMph: number) => (SPEED_LIMIT_MPH + clampOffset(offsetMph)) * MPS_PER_MPH;
 
-export const EGO = { length: 4.8, width: 1.9, height: 1.6 };
+export const EGO = { length: 5.0, width: 2.0, height: 1.7 }; // a large coupé SUV (Audi Q8-sized)
 export const COMFORT_DECEL = 2.5; // m/s², a firm but comfortable stop
 const PLAN_DECEL = 2.0; // the profile the planner aims for, leaving headroom under the comfort limit
 const ACCEL = 1.2;
+const LAT_ACCEL = 0.7; // m/s², keeps lane changes gentle: ease in, ease out, no overshoot
 const CURB_X = 2.5; // where the car stops when it pulls over
 const STOP_MARGIN = 0.4;
 
@@ -99,6 +100,7 @@ export interface World {
   egoS: number;
   egoV: number;
   egoX: number;
+  egoVx: number; // lateral speed, m/s (positive = towards the curb)
   agents: Agent[];
   scenario?: Scenario;
   lastScenario?: { id: ScenarioId; endedT: number };
@@ -131,6 +133,7 @@ export function createWorld(seed = 1, parkedAtCurb = true): World {
     egoS: 0,
     egoV: 0,
     egoX: parkedAtCurb ? CURB_X : 0,
+    egoVx: 0,
     agents: [],
     rng: seed >>> 0,
     nextOncomingT: 1,
@@ -254,7 +257,8 @@ function plan(w: World, mode: Mode): Decision & { done?: boolean } {
   if (mode.kind === "pull_over") {
     kind = c.stopAtS !== undefined ? c.kind! : "pull_over";
     targetX = CURB_X;
-    targetV = 0;
+    // Keep rolling slowly while steering over (a car can't slide sideways), then stop at the curb.
+    targetV = Math.abs(CURB_X - w.egoX) < 0.15 ? 0 : Math.max(1.5, Math.min(w.egoV, 3.5));
   } else {
     const recentlyCleared = !!w.lastScenario && w.t - w.lastScenario.endedT < 3;
     kind = c.kind ?? (mode.arriving ? "arriving" : recentlyCleared ? "all_clear" : w.egoX > 0.6 ? "pull_out" : "cruise");
@@ -281,12 +285,22 @@ export function step(w0: World, dt: number, mode: Mode): World {
   // Holding for a stop line: never creep past it.
   if (d.stopAtS !== undefined) egoS = Math.min(egoS, Math.max(w.egoS, d.stopAtS - EGO.length / 2 - 0.05));
 
-  // Lateral: a car can only move sideways while it's rolling.
-  const latRate = Math.min(1.0, v * 0.35);
+  // Lateral: like steering, sideways speed builds up and bleeds off gradually, so a lane change
+  // traces an S-curve. It's capped by forward speed (no crabbing sideways while stopped), and the
+  // car starts straightening early enough to arrive without overshooting.
   const dx = d.targetX - w.egoX;
-  const egoX = w.egoX + Math.sign(dx) * Math.min(Math.abs(dx), latRate * dt);
+  const maxLat = Math.min(1.1, v * 0.35);
+  const wantVx = Math.sign(dx) * Math.min(maxLat, Math.sqrt(2 * LAT_ACCEL * Math.abs(dx)));
+  let egoVx = w.egoVx + Math.max(-LAT_ACCEL * dt, Math.min(LAT_ACCEL * dt, wantVx - w.egoVx));
+  // Braking mid-manoeuvre: the heading holds, so sideways speed shrinks with forward speed.
+  if (Math.abs(egoVx) > maxLat) egoVx = Math.sign(egoVx) * maxLat;
+  let egoX = w.egoX + egoVx * dt;
+  if (Math.abs(d.targetX - egoX) < 0.005 && Math.abs(egoVx) < LAT_ACCEL * dt) {
+    egoX = d.targetX; // settled on the line
+    egoVx = 0;
+  }
 
-  w = { ...w, egoS, egoV: v, egoX, decision: { kind: d.kind, causeId: d.causeId, stopAtS: d.stopAtS, targetX: d.targetX, targetV: d.targetV, gapM: d.gapM } };
+  w = { ...w, egoS, egoV: v, egoX, egoVx, decision: { kind: d.kind, causeId: d.causeId, stopAtS: d.stopAtS, targetX: d.targetX, targetV: d.targetV, gapM: d.gapM } };
   w = updateScenario(w, d.done);
   w = moveAgents(w, dt);
   w = spawnAmbient(w);
