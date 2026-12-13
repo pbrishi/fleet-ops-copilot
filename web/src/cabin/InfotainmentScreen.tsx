@@ -20,6 +20,7 @@ import { fetchRoute } from "../rider-app/routing";
 import { CRUISE_MPS, RIDER_SEAT, blockedReason, remainingM, type State } from "../rider-app/trip";
 import { nearbyCars, vehicleInfo } from "../rider-app/vehicles";
 import { useCabinUI, type Tab } from "./CabinProvider";
+import { MAX_OFFSET_MPH, SPEED_LIMIT_MPH } from "./drive";
 import { boardedState } from "./demo";
 import { COFFEE_SHOP, RESTAURANT, taskStatus, type Task } from "./tasks";
 import { useAssistant } from "./useAssistant";
@@ -543,6 +544,8 @@ function CarTab() {
         {t ? <SeatMap /> : <div className="rounded-2xl border border-white/10 p-4 text-sm text-slate-400">Start a ride to see seat sensors.</div>}
       </div>
       <div className="space-y-3">
+        <div className="text-[12px] uppercase tracking-wider text-slate-500">Driving</div>
+        <SpeedCard />
         <div className="text-[12px] uppercase tracking-wider text-slate-500">Cabin</div>
         <ClimateCard />
         <AnnouncementsToggle />
@@ -553,6 +556,37 @@ function CarTab() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+// Like Tesla's speed offset: drive at the posted limit, or up to 5 mph over it. The planner still
+// slows for anything on the road; this only sets the ceiling.
+function SpeedCard() {
+  const { speedOffset, setSpeedOffset } = useCabinUI();
+  return (
+    <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
+      <div className="flex items-baseline justify-between">
+        <span className="text-[14px] font-medium text-white">Speed</span>
+        <span className="text-[12px] text-slate-400">
+          Max {SPEED_LIMIT_MPH + speedOffset} mph{speedOffset ? ` · limit +${speedOffset}` : " · at the limit"}
+        </span>
+      </div>
+      <div role="radiogroup" aria-label="Speed above the limit" className="mt-2.5 grid grid-cols-6 gap-1 rounded-full bg-black/40 p-1">
+        {Array.from({ length: MAX_OFFSET_MPH + 1 }, (_, i) => (
+          <button
+            key={i}
+            role="radio"
+            aria-checked={speedOffset === i}
+            aria-label={i ? `${i} mph above the limit` : "At the speed limit"}
+            onClick={() => setSpeedOffset(i)}
+            className={`rounded-full py-1.5 text-[12px] font-medium transition-colors ${speedOffset === i ? "bg-sky-500 text-white" : "text-slate-300 hover:bg-white/10"}`}
+          >
+            {i ? `+${i}` : "Limit"}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px] text-slate-500">The car still slows for people, lights and traffic. Applies right away.</p>
     </div>
   );
 }

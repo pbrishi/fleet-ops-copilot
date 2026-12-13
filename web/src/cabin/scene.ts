@@ -1,5 +1,5 @@
 // Canvas renderer for the autonomy display, in the style of Tesla's driving visualisation:
-// grey 3D models of what the car sees, white lane lines, and a blue ribbon for its planned path.
+// 3D models of what the car sees (shaded car bodies, walking people), white lane lines, and a blue ribbon for its planned path.
 // It only draws; all decisions come from drive.ts.
 
 import { EGO, ROAD, SIZE, features, type Agent, type World } from "./drive";
@@ -14,7 +14,6 @@ const SIN = Math.sin(PITCH);
 type Pt = [number, number, number]; // screen x, screen y, depth
 
 export const PATH_BLUE = "#3b82f6";
-const LABEL: Record<string, string> = { pedestrian: "Pedestrian", cyclist: "Cyclist", van: "Double-parked van", ambulance: "Ambulance", car: "Cross traffic" };
 
 const hash = (n: number) => {
   let h = (n * 2654435761) >>> 0;
@@ -22,12 +21,25 @@ const hash = (n: number) => {
   return (Math.imul(h, 1274126177) >>> 0) / 4294967296;
 };
 
-export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, world: World, now: number) {
+// Values eased across frames so the view glides instead of snapping (Tesla's display never jumps).
+export interface View {
+  last?: number;
+  camX?: number;
+  pathEnd?: number;
+  hold: number; // 0..1, how strongly the stop bar is shown
+}
+
+export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, world: World, now: number, view: View = { hold: 0 }) {
+  const dt = view.last === undefined ? 1 : Math.min(0.1, Math.max(0, now - view.last));
+  view.last = now;
+  const ease = (rate: number) => 1 - Math.exp(-dt * rate);
   const f = h * 1.05;
   const horizon = h * 0.17;
   const cy = horizon + f * Math.tan(PITCH);
   const camS = world.egoS - CAM_BACK;
-  const camX = world.egoX * 0.55;
+  view.camX = view.camX === undefined ? world.egoX * 0.55 : view.camX + (world.egoX * 0.55 - view.camX) * ease(2.5);
+  const camX = view.camX;
+  const cam = { x: camX, y: CAM_H, s: camS };
   const P = (x: number, y: number, s: number): Pt | null => {
     const dx = x - camX;
     const dy = y - CAM_H;
@@ -44,9 +56,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
 
   // Background: dark sky fading into the ground.
   const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0, "#0c0e12");
-  bg.addColorStop(0.25, "#16191f");
-  bg.addColorStop(1, "#1d2027");
+  bg.addColorStop(0, "#f3f4f6");
+  bg.addColorStop(0.3, "#e7e9ec");
+  bg.addColorStop(1, "#dfe2e6");
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
@@ -63,12 +75,12 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
   const ground = (x0: number, x1: number, s0: number, s1: number, fill: string, alpha = 1) => quad([P(x0, 0, s0), P(x1, 0, s0), P(x1, 0, s1), P(x0, 0, s1)], fill, alpha);
 
   // Road surface and sidewalks, with distance haze.
-  ground(ROAD.curbL, ROAD.curbR, near, far, "#23262d");
-  ground(ROAD.curbR, ROAD.curbR + 4, near, far, "#2a2d35");
-  ground(ROAD.curbL - 4, ROAD.curbL, near, far, "#2a2d35");
+  ground(ROAD.curbL, ROAD.curbR, near, far, "#f8f9fa");
+  ground(ROAD.curbR, ROAD.curbR + 4, near, far, "#e4e6ea");
+  ground(ROAD.curbL - 4, ROAD.curbL, near, far, "#e4e6ea");
   const haze = ctx.createLinearGradient(0, horizon, 0, horizon + h * 0.22);
-  haze.addColorStop(0, "rgba(22,25,31,1)");
-  haze.addColorStop(1, "rgba(22,25,31,0)");
+  haze.addColorStop(0, "rgba(231,233,236,1)");
+  haze.addColorStop(1, "rgba(231,233,236,0)");
 
   // Lane lines, drawn in short segments so they fade with distance.
   const line = (x: number, color: string, width: number, dash?: [number, number]) => {
@@ -88,11 +100,11 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
     }
     ctx.globalAlpha = 1;
   };
-  line(-1.85, "#d6b85a", 0.1);
-  line(-1.6, "#d6b85a", 0.1);
-  line(1.75, "#e5e7eb", 0.12);
-  line(ROAD.curbR, "#9ca3af", 0.15);
-  line(ROAD.curbL, "#9ca3af", 0.15);
+  line(-1.85, "#e2b33c", 0.1);
+  line(-1.6, "#e2b33c", 0.1);
+  line(1.75, "#b9bec6", 0.1, [3, 6]);
+  line(ROAD.curbR, "#c5c9d0", 0.14);
+  line(ROAD.curbL, "#c5c9d0", 0.14);
 
   // Sidewalk joints give a sense of speed.
   for (let s = Math.ceil(near / 5) * 5; s < far; s += 5) {
@@ -101,7 +113,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
       const b = P(a1, 0, s);
       if (!a || !b) continue;
       ctx.globalAlpha = fade(s) * 0.35;
-      ctx.strokeStyle = "#4b5160";
+      ctx.strokeStyle = "#c9cdd3";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(a[0], a[1]);
@@ -115,9 +127,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
   const feats = features(world);
   for (const ft of feats) {
     if (ft.kind === "crosswalk") {
-      for (let x = ROAD.curbL + 0.3; x < ROAD.curbR - 0.3; x += 1.2) ground(x, x + 0.6, ft.s - 1.5, ft.s + 1.5, "#d1d5db", fade(ft.s) * 0.75);
+      for (let x = ROAD.curbL + 0.3; x < ROAD.curbR - 0.3; x += 1.2) ground(x, x + 0.6, ft.s - 1.5, ft.s + 1.5, "#c9cdd4", fade(ft.s) * 0.8);
     }
-    if (ft.kind === "stop_line") ground(-1.6, 1.75, ft.s - 0.25, ft.s + 0.25, "#e5e7eb", fade(ft.s) * 0.8);
+    if (ft.kind === "stop_line") ground(-1.6, 1.75, ft.s - 0.25, ft.s + 0.25, "#a9afb8", fade(ft.s) * 0.8);
   }
 
   ctx.fillStyle = haze;
@@ -127,7 +139,12 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
   const d = world.decision;
   const pathStart = world.egoS + EGO.length / 2 - 0.5;
   const holding = d.stopAtS !== undefined && d.targetV < world.egoV + 0.5 && (d.stopAtS - pathStart) < 60;
-  const pathEnd = holding ? Math.max(pathStart + 0.5, d.stopAtS!) : world.egoS + (world.egoV > 0.3 || d.targetV > 0.3 ? 55 : 6);
+  const targetEnd = holding ? Math.max(pathStart + 0.5, d.stopAtS!) : world.egoS + (world.egoV > 0.3 || d.targetV > 0.3 ? 55 : 6);
+  // Glide the ribbon's end towards the new target; a stop never eases past the stop line.
+  view.pathEnd = view.pathEnd === undefined ? targetEnd : view.pathEnd + (targetEnd - view.pathEnd) * ease(4);
+  if (holding) view.pathEnd = Math.min(view.pathEnd, targetEnd);
+  const pathEnd = Math.max(pathStart + 0.5, view.pathEnd);
+  view.hold += ((holding ? 1 : 0) - view.hold) * ease(5);
   const xAt = (s: number) => {
     const k = Math.min(1, Math.max(0, (s - world.egoS) / 16));
     const sm = k * k * (3 - 2 * k);
@@ -149,10 +166,10 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
       const bottom = left[0][1];
       const g = ctx.createLinearGradient(0, bottom, 0, top);
       g.addColorStop(0, "rgba(59,130,246,0.95)");
-      g.addColorStop(1, holding ? "rgba(59,130,246,0.75)" : "rgba(59,130,246,0)");
+      g.addColorStop(1, `rgba(59,130,246,${(0.75 * view.hold).toFixed(3)})`);
       ctx.fillStyle = g;
       ctx.shadowColor = PATH_BLUE;
-      ctx.shadowBlur = 18;
+      ctx.shadowBlur = 10;
       ctx.beginPath();
       left.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
       [...right].reverse().forEach((p) => ctx.lineTo(p[0], p[1]));
@@ -161,11 +178,12 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
       ctx.shadowBlur = 0;
     }
     // Where it's holding: a stop bar coloured by the reason.
-    if (holding) {
+    if (view.hold > 0.02) {
       const color = d.kind === "red_light" ? "#ef4444" : "#f59e0b";
       const a = P(xAt(pathEnd) - 1.4, 0.03, pathEnd);
       const b = P(xAt(pathEnd) + 1.4, 0.03, pathEnd);
       if (a && b) {
+        ctx.globalAlpha = view.hold;
         ctx.strokeStyle = color;
         ctx.lineWidth = Math.max(3, (0.35 * f) / a[2]);
         ctx.shadowColor = color;
@@ -175,6 +193,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
         ctx.lineTo(b[0], b[1]);
         ctx.stroke();
         ctx.shadowBlur = 0;
+        ctx.globalAlpha = 1;
       }
     }
   }
@@ -194,7 +213,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
       const x0 = side > 0 ? ROAD.curbR + 5 : ROAD.curbL - 5 - 9;
       const p = P(x0 + 4.5, 0, s0 + len / 2);
       if (!p) continue;
-      items.push({ depth: p[2] + 6, draw: () => box(ctx, P, camX, { x: x0 + 4.5, s: s0 + len / 2, len, wid: 9, y0: 0, y1: height }, { top: "#2b2f38", side: "#22252c", back: "#262931", edge: "rgba(148,163,184,0.18)" }, fade(s0)) });
+      items.push({ depth: p[2] + 6, draw: () => box(ctx, P, camX, { x: x0 + 4.5, s: s0 + len / 2, len, wid: 9, y0: 0, y1: height }, { top: "#e3e5e9", side: "#d5d8dd", back: "#dadde2", edge: "rgba(160,166,176,0.25)" }, fade(s0) * 0.8) });
     }
   }
 
@@ -210,20 +229,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, w: number, h: number, w
     const p = P(a.x, 0, a.s);
     if (!p || a.s > far) continue;
     const cause = a.id === d.causeId;
-    items.push({ depth: p[2], draw: () => agent(ctx, P, camX, a, f, fade(a.s), cause, blinkOn) });
+    items.push({ depth: p[2], draw: () => agent(ctx, P, cam, a, f, world.t, fade(a.s), cause, blinkOn) });
   }
 
   const egoP = P(world.egoX, 0, world.egoS);
-  if (egoP) items.push({ depth: egoP[2], draw: () => egoCar(ctx, P, camX, world, blinkOn, f) });
+  if (egoP) items.push({ depth: egoP[2], draw: () => egoCar(ctx, P, cam, world, blinkOn, f) });
 
   items.sort((a, b) => b.depth - a.depth).forEach((it) => it.draw());
 
-  // Label the object the car is reacting to.
-  const cause = world.agents.find((a) => a.id === d.causeId);
-  if (cause) {
-    const top = P(cause.x, SIZE[cause.kind].height + 0.9, cause.s);
-    if (top) label(ctx, top[0], top[1], LABEL[cause.kind] ?? "Object", d.kind === "red_light" ? "#ef4444" : "#f59e0b");
-  }
 }
 
 type Proj = (x: number, y: number, s: number) => Pt | null;
@@ -275,70 +288,410 @@ function shadow(ctx: CanvasRenderingContext2D, P: Proj, x: number, s: number, le
   const pts = [P(x - wid / 2 - 0.2, 0, s - len / 2 - 0.2), P(x + wid / 2 + 0.2, 0, s - len / 2 - 0.2), P(x + wid / 2 + 0.2, 0, s + len / 2 + 0.2), P(x - wid / 2 - 0.2, 0, s + len / 2 + 0.2)];
   if (pts.some((p) => !p)) return;
   ctx.globalAlpha = alpha * 0.45;
-  ctx.fillStyle = "#07080a";
+  ctx.fillStyle = "#6b7280";
   ctx.beginPath();
   pts.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
   ctx.fill();
   ctx.globalAlpha = 1;
 }
 
-const GREY = { top: "#b8bec9", side: "#7d8491", back: "#959ca8" };
-const GREY_CAUSE = { top: "#fde68a", side: "#b98a2e", back: "#d6a23c" };
+// --- Vehicles: low-poly lofted bodies, shaded by a fixed light, with tinted glass and wheels ---
 
-function vehicleModel(ctx: CanvasRenderingContext2D, P: Proj, camX: number, x: number, s: number, kind: "car" | "van" | "ambulance", across: boolean, colors: BoxColors, alpha: number) {
-  const size = SIZE[kind];
-  const [len, wid] = across ? [size.width, size.length] : [size.length, size.width];
-  shadow(ctx, P, x, s, len, wid, alpha);
-  if (kind === "car") {
-    box(ctx, P, camX, { x, s, len, wid, y0: 0.2, y1: 0.85 }, colors, alpha);
-    const cabin = across ? { x: x - 0.1 * wid, s, len: len * 0.84, wid: wid * 0.55 } : { x, s: s - 0.1 * len, len: len * 0.55, wid: wid * 0.84 };
-    box(ctx, P, camX, { ...cabin, y0: 0.85, y1: size.height }, { top: colors.top, side: colors.back, back: colors.side }, alpha);
-  } else {
-    box(ctx, P, camX, { x, s, len, wid, y0: 0.25, y1: size.height }, colors, alpha);
-  }
+type V3 = [number, number, number]; // world x, y, s
+type Rgb = [number, number, number];
+interface Cam {
+  x: number;
+  y: number;
+  s: number;
 }
 
-function agent(ctx: CanvasRenderingContext2D, P: Proj, camX: number, a: Agent, f: number, alpha: number, cause: boolean, blinkOn: boolean) {
-  const colors = cause ? GREY_CAUSE : GREY;
-  if (a.kind === "pedestrian" || a.kind === "cyclist") {
-    const foot = P(a.x, a.kind === "cyclist" ? 0.9 : 0, a.s);
-    const head = P(a.x, a.kind === "cyclist" ? 1.65 : 1.62, a.s);
-    if (!foot || !head) return;
-    ctx.globalAlpha = alpha;
-    if (a.kind === "cyclist") {
-      const b0 = P(a.x, 0.35, a.s - 0.85);
-      const b1 = P(a.x, 0.35, a.s + 0.85);
-      if (b0 && b1) {
-        ctx.strokeStyle = cause ? "#d6a23c" : "#8b929e";
-        ctx.lineWidth = Math.max(1.5, (0.12 * f) / foot[2]);
-        for (const c of [b0, b1]) {
-          ctx.beginPath();
-          ctx.arc(c[0], c[1], (0.34 * f) / c[2], 0, Math.PI * 2);
-          ctx.stroke();
+const rgb = (hex: string): Rgb => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+const LIGHT: V3 = (() => {
+  const l: V3 = [0.35, 0.85, -0.4];
+  const n = Math.hypot(...l);
+  return [l[0] / n, l[1] / n, l[2] / n];
+})();
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+function shade(c: Rgb, n: V3, ambient = 0.5) {
+  const k = ambient + (1.08 - ambient) * Math.max(0, dot(n, LIGHT));
+  return `rgb(${Math.min(255, c[0] * k) | 0},${Math.min(255, c[1] * k) | 0},${Math.min(255, c[2] * k) | 0})`;
+}
+
+// A body is lofted through cross-sections ("stations") from the rear (v<0) to the nose (v>0).
+// `next` says what the stretch up to the following station looks like: plain paint, a cabin with
+// side windows, or a sloped windshield / rear window on top.
+interface Station {
+  v: number;
+  w: number; // half width at the shoulder
+  belt: number; // shoulder (window sill) height
+  roof: number;
+  rw: number; // half width of the roof
+  next?: "paint" | "cabin" | "glass_top";
+}
+interface BodySpec {
+  length: number;
+  width: number;
+  height: number;
+  base: number; // bottom of the body (ground clearance)
+  stations: Station[];
+  wheels: number[]; // wheel centres along v
+  wheelR: number;
+}
+
+// Designed at length 4.6, width 1.9, height 1.5; scaled to each vehicle's size.
+const SEDAN: BodySpec = {
+  length: 4.6, width: 1.9, height: 1.5, base: 0.2, wheelR: 0.33, wheels: [-1.4, 1.4],
+  stations: [
+    { v: -2.3, w: 0.86, belt: 0.84, roof: 0.86, rw: 0.74, next: "paint" },
+    { v: -2.12, w: 0.95, belt: 0.92, roof: 0.95, rw: 0.8, next: "paint" },
+    { v: -1.5, w: 0.95, belt: 0.92, roof: 0.98, rw: 0.8, next: "glass_top" },
+    { v: -0.8, w: 0.95, belt: 0.92, roof: 1.46, rw: 0.67, next: "cabin" },
+    { v: 0.4, w: 0.95, belt: 0.92, roof: 1.5, rw: 0.69, next: "glass_top" },
+    { v: 1.25, w: 0.95, belt: 0.9, roof: 0.98, rw: 0.82, next: "paint" },
+    { v: 2.08, w: 0.93, belt: 0.8, roof: 0.82, rw: 0.8, next: "paint" },
+    { v: 2.3, w: 0.84, belt: 0.66, roof: 0.68, rw: 0.72 },
+  ],
+};
+// Box van / ambulance module: tall cargo body, short sloped cab nose.
+const VAN: BodySpec = {
+  length: 5.6, width: 2.1, height: 2.4, base: 0.25, wheelR: 0.36, wheels: [-1.75, 1.85],
+  stations: [
+    { v: -2.8, w: 1.0, belt: 1.05, roof: 2.32, rw: 0.98, next: "paint" },
+    { v: -2.7, w: 1.05, belt: 1.05, roof: 2.4, rw: 1.03, next: "paint" },
+    { v: 1.25, w: 1.05, belt: 1.05, roof: 2.4, rw: 1.03, next: "cabin" },
+    { v: 1.9, w: 1.05, belt: 1.05, roof: 2.3, rw: 1.0, next: "glass_top" },
+    { v: 2.45, w: 1.03, belt: 1.02, roof: 1.2, rw: 0.98, next: "paint" },
+    { v: 2.8, w: 0.98, belt: 0.86, roof: 0.98, rw: 0.92 },
+  ],
+};
+
+interface Look {
+  paint: string;
+  glass?: string;
+  glassRoof?: boolean;
+  tail?: string; // rear light colour
+}
+
+// Outline of one cross-section as (u across, y up), going around from lower right.
+function ring(st: Station, base: number): [number, number][] {
+  const { w, belt, roof, rw } = st;
+  return [
+    [w * 0.93, base], [w, base + 0.18], [w, belt - 0.1], [w * 0.96, belt], [rw, roof],
+    [-rw, roof], [-w * 0.96, belt], [-w, belt - 0.1], [-w, base + 0.18], [-w * 0.93, base],
+  ];
+}
+
+function newell(pts: V3[]): V3 {
+  const n: V3 = [0, 0, 0];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+    n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+    n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  const l = Math.hypot(...n) || 1;
+  return [n[0] / l, n[1] / l, n[2] / l];
+}
+
+interface Face {
+  pts: V3[];
+  color: Rgb;
+  emissive?: boolean;
+}
+
+// Draws a vehicle body at (x, s) heading along `fwd` (a unit vector in x/s).
+function vehicleBody(ctx: CanvasRenderingContext2D, P: Proj, cam: Cam, spec: BodySpec, size: { length: number; width: number; height: number }, x: number, s: number, fwd: [number, number], look: Look, alpha: number) {
+  const kv = size.length / spec.length;
+  const ku = size.width / spec.width;
+  const ky = size.height / spec.height;
+  const right: [number, number] = [fwd[1], -fwd[0]];
+  const W = (u: number, y: number, v: number): V3 => [x + u * ku * right[0] + v * kv * fwd[0], y * ky, s + u * ku * right[1] + v * kv * fwd[1]];
+  const centre: V3 = [x, (size.height * 0.45), s];
+  const paint = rgb(look.paint);
+  const glass = rgb(look.glass ?? "#1a2029");
+  const faces: Face[] = [];
+
+  const rings = spec.stations.map((st) => ring(st, spec.base));
+  for (let i = 0; i < rings.length - 1; i++) {
+    const kind = spec.stations[i].next ?? "paint";
+    const a = rings[i];
+    const b = rings[i + 1];
+    for (let j = 0; j < a.length - 1; j++) {
+      const windowSide = j === 3 || j === 5;
+      const top = j === 4;
+      const isGlass = (kind === "cabin" && (windowSide || (top && look.glassRoof))) || (kind === "glass_top" && top);
+      faces.push({
+        pts: [W(a[j][0], a[j][1], spec.stations[i].v), W(a[j + 1][0], a[j + 1][1], spec.stations[i].v), W(b[j + 1][0], b[j + 1][1], spec.stations[i + 1].v), W(b[j][0], b[j][1], spec.stations[i + 1].v)],
+        color: isGlass ? glass : paint,
+      });
+    }
+  }
+  const first = spec.stations[0];
+  const last = spec.stations.at(-1)!;
+  faces.push({ pts: rings[0].map(([u, y]) => W(u, y, first.v)), color: paint });
+  faces.push({ pts: rings.at(-1)!.map(([u, y]) => W(u, y, last.v)), color: paint });
+
+  // Tail lights and headlights sit just proud of the end caps.
+  for (const side of [-1, 1]) {
+    const tl = first.belt - 0.08;
+    faces.push({ pts: [W(side * first.w * 0.5, tl - 0.13, first.v - 0.02), W(side * first.w * 0.92, tl - 0.13, first.v - 0.02), W(side * first.w * 0.92, tl, first.v - 0.02), W(side * first.w * 0.5, tl, first.v - 0.02)], color: rgb(look.tail ?? "#a31d1d"), emissive: true });
+    const hl = last.belt - 0.1;
+    faces.push({ pts: [W(side * last.w * 0.5, hl - 0.1, last.v + 0.02), W(side * last.w * 0.9, hl - 0.1, last.v + 0.02), W(side * last.w * 0.9, hl, last.v + 0.02), W(side * last.w * 0.5, hl, last.v + 0.02)], color: rgb("#e8edf3"), emissive: true });
+  }
+
+  const visible: { face: Face; n: V3; d: number }[] = [];
+  for (const face of faces) {
+    let n = newell(face.pts);
+    const c = face.pts.reduce<V3>((m, p) => [m[0] + p[0] / face.pts.length, m[1] + p[1] / face.pts.length, m[2] + p[2] / face.pts.length], [0, 0, 0]);
+    if (dot(n, [c[0] - centre[0], c[1] - centre[1], c[2] - centre[2]]) < 0) n = [-n[0], -n[1], -n[2]];
+    const toCam: V3 = [cam.x - c[0], cam.y - c[1], cam.s - c[2]];
+    if (dot(n, toCam) <= 0) continue;
+    visible.push({ face, n, d: Math.hypot(...toCam) });
+  }
+  visible.sort((a, b) => b.d - a.d);
+
+  ctx.globalAlpha = alpha;
+  ctx.lineJoin = "round";
+  for (const { face, n } of visible) {
+    const pts = face.pts.map((p) => P(p[0], p[1], p[2]));
+    if (pts.some((p) => !p)) continue;
+    const color = face.emissive ? `rgb(${face.color.join(",")})` : shade(face.color, n, face.color === glass ? 0.75 : 0.5);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color; // hides hairline seams between faces
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Wheels on whichever side faces the camera (the body is convex, so they're never hidden).
+  for (const side of [-1, 1]) {
+    const hub = W(side * (first.w + 0.03), spec.wheelR, 0);
+    const n: V3 = [side * right[0], 0, side * right[1]];
+    if (dot(n, [cam.x - hub[0], cam.y - hub[1], cam.s - hub[2]]) <= 0) continue;
+    for (const wv of spec.wheels) {
+      for (const [r, color] of [[spec.wheelR, "#0b0d10"], [spec.wheelR * 0.55, "#5b6270"]] as const) {
+        const pts: (Pt | null)[] = [];
+        for (let k = 0; k < 14; k++) {
+          const ang = (k / 14) * Math.PI * 2;
+          const p = W(side * (first.w + 0.03), spec.wheelR + (Math.sin(ang) * r) / ky, wv + (Math.cos(ang) * r) / kv);
+          pts.push(P(p[0], p[1], p[2]));
         }
+        if (pts.some((p) => !p)) continue;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        pts.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
+        ctx.closePath();
+        ctx.fill();
       }
     }
-    const width = Math.max(2, (0.42 * f) / foot[2]);
-    ctx.strokeStyle = cause ? "#fbbf24" : "#c2c8d2";
-    ctx.lineCap = "round";
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.moveTo(foot[0], foot[1]);
-    ctx.lineTo(head[0], head[1] + width * 0.9);
-    ctx.stroke();
-    ctx.fillStyle = cause ? "#fde68a" : "#dfe3ea";
-    ctx.beginPath();
-    ctx.arc(head[0], head[1], width * 0.55, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.lineCap = "butt";
-    ctx.globalAlpha = 1;
-    return;
   }
-  const kind = a.kind;
-  const colors2 = kind === "ambulance" ? { top: "#f1f5f9", side: "#cbd5e1", back: "#e2e8f0" } : colors;
-  vehicleModel(ctx, P, camX, a.x, a.s, kind, !!a.across, colors2, alpha);
+  ctx.lineJoin = "miter";
+  ctx.globalAlpha = 1;
+}
+
+// Paint colours for other traffic: muted, like the greys of a driving visualisation but not identical.
+const PAINTS = ["#aeb4be", "#8e959f", "#c9ced6", "#6f7782", "#9aa3b0", "#b7b1a8"];
+const CAUSE_PAINT = "#e0a83a";
+
+function heading(a: Agent): [number, number] {
+  if (a.across) return [Math.sign(a.vx ?? 1) || 1, 0];
+  return a.v < 0 ? [0, -1] : [0, 1];
+}
+
+function vehicleModel(ctx: CanvasRenderingContext2D, P: Proj, cam: Cam, a: Agent, cause: boolean, alpha: number) {
+  const kind = a.kind as "car" | "van" | "ambulance";
   const size = SIZE[kind];
-  if (kind === "ambulance") {
+  const fwd = heading(a);
+  const [len, wid] = a.across ? [size.width, size.length] : [size.length, size.width];
+  shadow(ctx, P, a.x, a.s, len, wid, alpha);
+  const idn = Number(a.id.replace(/\D/g, "")) || 0;
+  const paint = cause ? CAUSE_PAINT : kind === "ambulance" ? "#eef2f6" : PAINTS[Math.floor(hash(idn + 11) * PAINTS.length)];
+  vehicleBody(ctx, P, cam, kind === "car" ? SEDAN : VAN, size, a.x, a.s, fwd, { paint }, alpha);
+}
+
+// --- People: articulated figures with a walking or pedalling cycle -------------------------------
+
+const SHIRTS = ["#7d8899", "#94785f", "#5f7a6e", "#8a6f86", "#a1a7b0", "#55657a", "#9b8a6a"];
+const PANTS = ["#30353e", "#3d4757", "#4b4740", "#262a31"];
+const SKIN = ["#efd3bd", "#d3a684", "#a87452", "#6f4a33"];
+const HAIR = ["#1d1a18", "#3b2a1f", "#5e4630", "#8b8f96"];
+
+function limb(ctx: CanvasRenderingContext2D, P: Proj, f: number, pts: V3[], widthM: number, color: string) {
+  const sp = pts.map((p) => P(p[0], p[1], p[2]));
+  if (sp.some((p) => !p)) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1, (widthM * f) / sp[0]![2]);
+  ctx.beginPath();
+  sp.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
+  ctx.stroke();
+}
+
+function person(ctx: CanvasRenderingContext2D, P: Proj, f: number, a: Agent, t: number, alpha: number, cause: boolean) {
+  const idn = Number(a.id.replace(/\D/g, "")) || 0;
+  const pick = <T,>(arr: T[], k: number) => arr[Math.floor(hash(idn * 7 + k) * arr.length)];
+  const shirt = cause ? "#f59e0b" : pick(SHIRTS, 1);
+  const pants = cause ? "#9a5b12" : pick(PANTS, 2);
+  const skin = pick(SKIN, 3);
+  const hair = pick(HAIR, 4);
+  const speed = Math.hypot(a.v, a.vx ?? 0);
+  const fwd: [number, number] = speed > 0.05 ? [(a.vx ?? 0) / speed, a.v / speed] : [-1, 0]; // standing: facing the road
+  const rt: [number, number] = [fwd[1], -fwd[0]];
+  const tall = 0.92 + hash(idn * 7 + 5) * 0.14;
+  const amp = Math.min(1, speed / 1.1);
+  const phase = t * 7.5 * Math.max(0.6, speed / 1.4) + idn;
+  const swing = Math.sin(phase) * 0.3 * amp;
+  const lift = (k: number) => Math.max(0, Math.sin(phase + k)) * 0.09 * amp;
+  const at = (side: number, fw: number, y: number): V3 => [a.x + side * rt[0] + fw * fwd[0], y * tall, a.s + side * rt[1] + fw * fwd[1]];
+
+  // Ground shadow.
+  const g = P(a.x, 0, a.s);
+  if (g) {
+    ctx.globalAlpha = alpha * 0.35;
+    ctx.fillStyle = "#6b7280";
+    ctx.beginPath();
+    ctx.ellipse(g[0], g[1], (0.38 * f) / g[2], (0.14 * f) / g[2], 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = alpha;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  const legs = [-1, 1].map((side) => {
+    const sw = swing * side;
+    return { side, pts: [at(side * 0.1, 0, 0.93), at(side * 0.1, sw * 0.5 + 0.05, 0.5 + lift(side > 0 ? 0 : Math.PI) * 0.6), at(side * 0.1, sw, 0.06 + lift(side > 0 ? 0 : Math.PI))] };
+  });
+  const arms = [-1, 1].map((side) => {
+    const sw = -swing * side * 0.8;
+    return { side, pts: [at(side * 0.2, 0, 1.4), at(side * 0.23, sw * 0.5, 1.13), at(side * 0.22, sw + 0.06 * amp, 0.88)] };
+  });
+  // Draw the far side first.
+  const depth = (p: V3) => P(p[0], p[1], p[2])?.[2] ?? 0;
+  const farFirst = <T extends { pts: V3[] }>(xs: T[]) => [...xs].sort((p, q) => depth(q.pts[0]) - depth(p.pts[0]));
+  const [farLeg, nearLeg] = farFirst(legs);
+  const [farArm, nearArm] = farFirst(arms);
+
+  limb(ctx, P, f, farArm.pts, 0.1, shirt);
+  limb(ctx, P, f, [farArm.pts[2], farArm.pts[2]], 0.1, skin);
+  limb(ctx, P, f, farLeg.pts, 0.15, pants);
+  limb(ctx, P, f, nearLeg.pts, 0.15, pants);
+  // Torso: hips to shoulders, widened by a filled quad so it reads from any angle.
+  const quad = [at(-0.15, 0, 0.92), at(0.15, 0, 0.92), at(0.2, 0, 1.43), at(-0.2, 0, 1.43)].map((p) => P(p[0], p[1], p[2]));
+  if (quad.every(Boolean)) {
+    ctx.fillStyle = shirt;
+    ctx.beginPath();
+    quad.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
+    ctx.closePath();
+    ctx.fill();
+  }
+  limb(ctx, P, f, [at(0, 0, 0.98), at(0, 0.02, 1.38)], 0.27, shirt);
+  limb(ctx, P, f, nearArm.pts, 0.1, shirt);
+  limb(ctx, P, f, [nearArm.pts[2], nearArm.pts[2]], 0.1, skin);
+  // Neck and head, with hair on the crown and back.
+  limb(ctx, P, f, [at(0, 0, 1.44), at(0, 0, 1.52)], 0.09, skin);
+  const head = P(...at(0, 0, 1.62));
+  if (head) {
+    const r = Math.max(1.5, (0.115 * tall * f) / head[2]);
+    ctx.fillStyle = skin;
+    ctx.beginPath();
+    ctx.arc(head[0], head[1], r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = hair;
+    ctx.beginPath();
+    ctx.arc(head[0], head[1] - r * 0.15, r * 1.02, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.fill();
+  }
+  ctx.lineCap = "butt";
+  ctx.lineJoin = "miter";
+  ctx.globalAlpha = 1;
+}
+
+function cyclist(ctx: CanvasRenderingContext2D, P: Proj, f: number, a: Agent, t: number, alpha: number, cause: boolean) {
+  const idn = Number(a.id.replace(/\D/g, "")) || 0;
+  const jersey = cause ? "#f59e0b" : SHIRTS[Math.floor(hash(idn * 7 + 1) * SHIRTS.length)];
+  const pants = cause ? "#9a5b12" : "#2b3038";
+  const skin = SKIN[Math.floor(hash(idn * 7 + 3) * SKIN.length)];
+  const frame = cause ? "#b77a16" : "#9aa1ab";
+  const fwd: [number, number] = a.v < 0 ? [0, -1] : [0, 1];
+  const rt: [number, number] = [fwd[1], -fwd[0]];
+  const at = (side: number, fw: number, y: number): V3 => [a.x + side * rt[0] + fw * fwd[0], y, a.s + side * rt[1] + fw * fwd[1]];
+  const crankA = t * Math.max(1, Math.abs(a.v)) * 1.6 + idn;
+
+  const g = P(a.x, 0, a.s);
+  if (g) {
+    ctx.globalAlpha = alpha * 0.35;
+    ctx.fillStyle = "#6b7280";
+    ctx.beginPath();
+    ctx.ellipse(g[0], g[1], (0.35 * f) / g[2], (0.9 * f) / g[2] / 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = alpha;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // Wheels: circles in the bike's plane, so they foreshorten correctly.
+  for (const wf of [-0.55, 0.55]) {
+    const pts: (Pt | null)[] = [];
+    for (let k = 0; k <= 18; k++) {
+      const ang = (k / 18) * Math.PI * 2;
+      pts.push(P(...at(0, wf + Math.cos(ang) * 0.34, 0.34 + Math.sin(ang) * 0.34)));
+    }
+    if (pts.some((p) => !p)) continue;
+    ctx.strokeStyle = "#0e1013";
+    ctx.lineWidth = Math.max(1.2, (0.07 * f) / pts[0]![2]);
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(p![0], p![1]) : ctx.moveTo(p![0], p![1])));
+    ctx.stroke();
+  }
+  // Frame: rear hub, crank, seat, head tube, front hub.
+  const hubR = at(0, -0.55, 0.34);
+  const crank = at(0, -0.05, 0.32);
+  const seat = at(0, -0.22, 0.92);
+  const headT = at(0, 0.36, 0.9);
+  const hubF = at(0, 0.55, 0.34);
+  limb(ctx, P, f, [hubR, crank, seat, hubR], 0.045, frame);
+  limb(ctx, P, f, [seat, headT, crank], 0.045, frame);
+  limb(ctx, P, f, [headT, hubF], 0.045, frame);
+  limb(ctx, P, f, [at(-0.24, 0.34, 1.03), at(0.24, 0.34, 1.03)], 0.04, "#2a2e35");
+
+  const pedal = (k: number) => at(k * 0.12, -0.05 + Math.cos(crankA + (k > 0 ? 0 : Math.PI)) * 0.17, 0.32 + Math.sin(crankA + (k > 0 ? 0 : Math.PI)) * 0.17);
+  const hip = (k: number) => at(k * 0.1, -0.24, 1.0);
+  const knee = (k: number) => {
+    const p = pedal(k);
+    const h = hip(k);
+    return [(p[0] + h[0]) / 2 + fwd[0] * 0.22, (p[1] + h[1]) / 2 + 0.12, (p[2] + h[2]) / 2 + fwd[1] * 0.22] as V3;
+  };
+  for (const k of [-1, 1]) limb(ctx, P, f, [hip(k), knee(k), pedal(k)], 0.14, pants);
+  // Torso leans forward to the bars.
+  const shoulder = at(0, 0.12, 1.42);
+  limb(ctx, P, f, [at(0, -0.24, 1.02), shoulder], 0.3, jersey);
+  for (const k of [-1, 1]) limb(ctx, P, f, [at(k * 0.19, 0.12, 1.4), at(k * 0.22, 0.25, 1.2), at(k * 0.22, 0.34, 1.05)], 0.09, jersey);
+  const head = P(...at(0, 0.24, 1.6));
+  if (head) {
+    const r = Math.max(1.5, (0.12 * f) / head[2]);
+    ctx.fillStyle = skin;
+    ctx.beginPath();
+    ctx.arc(head[0], head[1], r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = cause ? "#fde68a" : "#d8dde4"; // helmet
+    ctx.beginPath();
+    ctx.ellipse(head[0], head[1] - r * 0.25, r * 1.15, r * 0.85, 0, Math.PI, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.lineCap = "butt";
+  ctx.lineJoin = "miter";
+  ctx.globalAlpha = 1;
+}
+
+function agent(ctx: CanvasRenderingContext2D, P: Proj, cam: Cam, a: Agent, f: number, t: number, alpha: number, cause: boolean, blinkOn: boolean) {
+  if (a.kind === "pedestrian") return person(ctx, P, f, a, t, alpha, cause);
+  if (a.kind === "cyclist") return cyclist(ctx, P, f, a, t, alpha, cause);
+  vehicleModel(ctx, P, cam, a, cause, alpha);
+  const size = SIZE[a.kind];
+  if (a.kind === "ambulance") {
     // Light bar alternates red and blue.
     for (const [dx, color] of [[-0.6, blinkOn ? "#ef4444" : "#1e3a8a"], [0.6, blinkOn ? "#1e3a8a" : "#3b82f6"]] as const) {
       const p = P(a.x + dx, size.height + 0.15, a.s - size.length / 2 + 0.6);
@@ -353,22 +706,22 @@ function agent(ctx: CanvasRenderingContext2D, P: Proj, camX: number, a: Agent, f
   }
 }
 
-function egoCar(ctx: CanvasRenderingContext2D, P: Proj, camX: number, w: World, blinkOn: boolean, f: number) {
+function egoCar(ctx: CanvasRenderingContext2D, P: Proj, cam: Cam, w: World, blinkOn: boolean, f: number) {
   const { egoX: x, egoS: s } = w;
   // Soft blue glow under our car.
   const c = P(x, 0, s);
   if (c) {
     const r = (3.4 * f) / c[2];
     const g = ctx.createRadialGradient(c[0], c[1], 0, c[0], c[1], r);
-    g.addColorStop(0, "rgba(59,130,246,0.45)");
+    g.addColorStop(0, "rgba(59,130,246,0.28)");
     g.addColorStop(1, "rgba(59,130,246,0)");
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.ellipse(c[0], c[1], r, r * 0.45, 0, 0, Math.PI * 2);
     ctx.fill();
   }
-  box(ctx, P, camX, { x, s, len: EGO.length, wid: EGO.width, y0: 0.2, y1: 0.85 }, { top: "#f8fafc", side: "#cbd5e1", back: "#e2e8f0" });
-  box(ctx, P, camX, { x, s: s - 0.35, len: EGO.length * 0.55, wid: EGO.width * 0.82, y0: 0.85, y1: EGO.height }, { top: "#1f2937", side: "#334155", back: "#475569" });
+  const braking = w.decision.targetV < w.egoV - 0.2 || (w.egoV < 0.1 && w.decision.kind !== "parked");
+  vehicleBody(ctx, P, cam, SEDAN, EGO, x, s, [0, 1], { paint: "#26324a", glass: "#0f141d", glassRoof: true, tail: braking ? "#ff2a2a" : "#8f1d1d" }, 1);
   // Turn signal when changing lateral position (intent), hazards when pulling over.
   const dx = w.decision.targetX - w.egoX;
   const hazards = w.decision.kind === "pull_over" || (w.decision.kind === "ambulance" && w.egoV < 0.5);
@@ -394,7 +747,7 @@ function trafficLight(ctx: CanvasRenderingContext2D, P: Proj, s: number, color: 
   const armEnd = P(0.4, 5.6, s);
   if (!base || !topPole || !armEnd) return;
   ctx.globalAlpha = alpha;
-  ctx.strokeStyle = "#6b7280";
+  ctx.strokeStyle = "#9ca3af";
   ctx.lineWidth = Math.max(2, (0.22 * f) / base[2]);
   ctx.beginPath();
   ctx.moveTo(base[0], base[1]);
@@ -429,22 +782,4 @@ function glow(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, co
   ctx.arc(x, y, Math.max(1.5, r), 0, Math.PI * 2);
   ctx.fill();
   ctx.shadowBlur = 0;
-}
-
-function label(ctx: CanvasRenderingContext2D, x: number, y: number, text: string, color: string) {
-  ctx.font = "600 13px var(--font-geist-sans), system-ui, sans-serif";
-  const w = ctx.measureText(text).width + 16;
-  ctx.fillStyle = "rgba(10,12,16,0.85)";
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.roundRect(x - w / 2, y - 24, w, 22, 11);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = "#f8fafc";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x, y - 13);
-  ctx.textAlign = "start";
-  ctx.textBaseline = "alphabetic";
 }

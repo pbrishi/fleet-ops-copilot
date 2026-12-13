@@ -16,6 +16,13 @@ export const ROAD = {
   sidewalkL: -7.4,
 };
 
+// Speed setting: the car drives at the posted limit plus a rider-chosen offset of 0 to +5 mph.
+export const SPEED_LIMIT_MPH = 25;
+export const MAX_OFFSET_MPH = 5;
+const MPS_PER_MPH = 0.44704;
+export const clampOffset = (mph: number) => Math.min(MAX_OFFSET_MPH, Math.max(0, Math.round(mph)));
+export const cruiseMps = (offsetMph: number) => (SPEED_LIMIT_MPH + clampOffset(offsetMph)) * MPS_PER_MPH;
+
 export const EGO = { length: 4.8, width: 1.9, height: 1.6 };
 export const COMFORT_DECEL = 2.5; // m/s², a firm but comfortable stop
 const PLAN_DECEL = 2.0; // the profile the planner aims for, leaving headroom under the comfort limit

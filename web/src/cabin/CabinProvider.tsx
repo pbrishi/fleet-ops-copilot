@@ -4,11 +4,12 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { PLAYLISTS } from "../rider-app/music";
 import { useProfile } from "../rider-app/ProfileProvider";
 import { useRide } from "../rider-app/RideProvider";
-import { CRUISE_MPS, remainingM, type State } from "../rider-app/trip";
-import { SCENARIOS, createWorld, detected, explain, features, startScenario, step, type Explanation, type Mode, type ScenarioId, type World } from "./drive";
+import { remainingM, type State } from "../rider-app/trip";
+import { SCENARIOS, clampOffset, createWorld, cruiseMps, detected, explain, features, startScenario, step, type Explanation, type Mode, type ScenarioId, type World } from "./drive";
 import { taskFromAction, type AssistantAction, type Task } from "./tasks";
 
 const TASKS_KEY = "copilot-rides:cabin-tasks:v1";
+const SPEED_KEY = "copilot-rides:cabin-speed-offset:v1";
 const ARRIVING_M = 220;
 const SCENARIO_AT = [0.1, 0.3, 0.5, 0.7]; // trip progress where something happens on the road
 const MIN_LEFT_FOR_SCENARIO_M = 450;
@@ -38,13 +39,15 @@ interface Cabin {
   tab: Tab;
   setTab: (t: Tab) => void;
   sheet: null | "chat" | "emergency";
+  speedOffset: number; // mph above the posted limit, 0 to 5
+  setSpeedOffset: (mph: number) => void;
   setSheet: (s: null | "chat" | "emergency") => void;
 }
 
 const Ctx = createContext<Cabin | null>(null);
 
-function modeFor(state: State): Mode {
-  if (state.phase === "in_trip") return { kind: "driving", cruise: CRUISE_MPS, arriving: remainingM(state) < ARRIVING_M };
+function modeFor(state: State, offsetMph: number): Mode {
+  if (state.phase === "in_trip") return { kind: "driving", cruise: cruiseMps(offsetMph), arriving: remainingM(state) < ARRIVING_M };
   if (state.phase === "pulling_over") return { kind: "pull_over" };
   return { kind: "parked" };
 }
@@ -84,6 +87,24 @@ export function CabinProvider({ children }: { children: React.ReactNode }) {
       return []; // unavailable storage: start with no widgets
     }
   });
+  const [speedOffset, setOffset] = useState(() => {
+    try {
+      return typeof window === "undefined" ? 0 : clampOffset(Number(localStorage.getItem(SPEED_KEY) ?? 0) || 0);
+    } catch {
+      return 0;
+    }
+  });
+  const offsetRef = useRef(speedOffset);
+  const setSpeedOffset = useCallback((mph: number) => {
+    const v = clampOffset(mph);
+    offsetRef.current = v;
+    setOffset(v);
+    try {
+      localStorage.setItem(SPEED_KEY, String(v));
+    } catch {
+      // Storage unavailable: the setting lasts for this session.
+    }
+  }, []);
   const stateRef = useRef(state);
   useEffect(() => {
     stateRef.current = state;
@@ -107,7 +128,7 @@ export function CabinProvider({ children }: { children: React.ReactNode }) {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const s = stateRef.current;
-      world.current = step(world.current, dt, modeFor(s));
+      world.current = step(world.current, dt, modeFor(s, offsetRef.current));
       const w = world.current;
 
       // Trip state follows the planner's speed, so slowing for a pedestrian also moves the ETA.
@@ -180,7 +201,7 @@ export function CabinProvider({ children }: { children: React.ReactNode }) {
 
   const dismissTask = useCallback((id: string) => saveTasks((prev) => prev.filter((t) => t.id !== id)), []);
 
-  return <Ctx.Provider value={{ world, snap, trigger, tasks, dismissTask, runActions, tab, setTab, sheet, setSheet }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ world, snap, trigger, tasks, dismissTask, runActions, tab, setTab, sheet, setSheet, speedOffset, setSpeedOffset }}>{children}</Ctx.Provider>;
 }
 
 export function useCabinUI() {

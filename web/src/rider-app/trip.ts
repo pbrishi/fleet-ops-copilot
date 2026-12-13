@@ -108,6 +108,7 @@ export type Action =
   | { type: "RESTORE"; state: State };
 
 export const CRUISE_MPS = 7.2; // ~16 mph average in the city
+export const MAX_DRIVE_MPS = 13.5; // ~30 mph: the in-car speed setting tops out at a 25 mph limit + 5
 const PULL_OVER_DECEL = 1.5; // m/s², a gentle stop
 export const FREE_CANCEL_SECONDS = 120;
 export const CANCEL_FEE = 5;
@@ -292,9 +293,9 @@ export function reducer(state: State, action: Action): State {
       return { ...state, phase: "in_trip", notice: undefined, trip: { ...t!, doors: "locked", parked: false, speedMps: CRUISE_MPS } };
     case "ADJUST_SPEED":
       // The planner slows for pedestrians, lights and so on. Only while driving normally, and never
-      // above cruise: an emergency pull-over owns the speed until the car has stopped.
+      // above the in-car speed setting's ceiling: an emergency pull-over owns the speed until the car has stopped.
       if (state.phase !== "in_trip" || !t) return state;
-      return { ...state, trip: { ...t, speedMps: Math.min(CRUISE_MPS, Math.max(0, action.mps)) } };
+      return { ...state, trip: { ...t, speedMps: Math.min(MAX_DRIVE_MPS, Math.max(0, action.mps)) } };
     case "END_TRIP": {
       const endedEarly = state.phase === "stopped_safe";
       const ended = { ...t!, endedEarly, tripEndedAt: state.simTime, doors: "unlocked" as const };

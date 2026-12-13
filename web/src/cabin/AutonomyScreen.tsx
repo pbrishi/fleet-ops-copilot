@@ -4,26 +4,33 @@ import { ArrowLeft, ArrowRight, ArrowUp, CornerUpLeft, Flag, TriangleAlert } fro
 import { useEffect, useRef } from "react";
 import { formatDistance, nextManeuver } from "../rider-app/geo";
 import { useRide } from "../rider-app/RideProvider";
-import { remainingM } from "../rider-app/trip";
+import { remainingM, unbeltedSeats, type State } from "../rider-app/trip";
 import { useCabinUI } from "./CabinProvider";
-import { drawScene } from "./scene";
+import { SPEED_LIMIT_MPH } from "./drive";
+import { drawScene, type View } from "./scene";
 
 const TURN = { left: ArrowLeft, right: ArrowRight, straight: ArrowUp, uturn: CornerUpLeft };
-const TONE = {
-  calm: "border-white/10 bg-black/55 text-white",
-  caution: "border-amber-400/50 bg-amber-950/70 text-amber-50",
-  good: "border-emerald-400/40 bg-emerald-950/60 text-emerald-50",
-};
+
+// While parked, tell the rider the next thing they need to do to get moving.
+function parkedHint(state: State) {
+  const t = state.trip;
+  if (state.phase === "arrived_destination") return "You've arrived. Take your belongings.";
+  if (state.phase === "stopped_safe") return "Stopped at the curb. Tap Continue when you're ready.";
+  if (state.phase !== "boarding" || !t) return "Pick a destination on the center screen to get going.";
+  const n = unbeltedSeats(t).length;
+  return n ? `Waiting for ${n} seatbelt${n === 1 ? "" : "s"}. Tap Fasten seatbelt on the center screen.` : "Everyone's buckled. Tap Start ride on the center screen.";
+}
 
 // Driver-style display of what the car sees and what it intends to do (Tesla-inspired).
 export function AutonomyScreen() {
-  const { world, snap } = useCabinUI();
+  const { world, snap, speedOffset } = useCabinUI();
   const { state } = useRide();
   const canvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const el = canvas.current!;
     const ctx = el.getContext("2d")!;
+    const view: View = { hold: 0 };
     let raf = 0;
     const draw = (now: number) => {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -33,7 +40,7 @@ export function AutonomyScreen() {
         el.height = Math.round(h * dpr);
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawScene(ctx, w, h, world.current, now / 1000);
+      drawScene(ctx, w, h, world.current, now / 1000, view);
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
@@ -48,97 +55,78 @@ export function AutonomyScreen() {
   const next = driving && route ? nextManeuver(route, t!.travelledM) : null;
   const arriving = state.phase === "in_trip" && left < 350;
   const TurnIcon = arriving ? Flag : next ? TURN[next.direction] : ArrowUp;
-  const blink = (side: -1 | 1) => (snap.hazards || snap.blinker === side ? "animate-[blink_0.9s_steps(2,start)_infinite] text-emerald-400" : "text-white/15");
-  const e = snap.explanation;
+  const blink = (side: -1 | 1) => (snap.hazards || snap.blinker === side ? "animate-[blink_0.9s_steps(2,start)_infinite] text-emerald-500" : "text-slate-300");
+  const maxMph = SPEED_LIMIT_MPH + speedOffset;
 
+  // Tesla-style: the scene carries the intent (path, stop bar, highlighted object); no text banners.
+  // The plain-language reason is still announced to screen readers.
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#16191f] font-sans text-white">
+    <div className="relative h-full w-full overflow-hidden bg-[#e9ebee] font-sans text-slate-900">
       <canvas ref={canvas} className="absolute inset-0 h-full w-full" aria-label="Visualization of the road around the car" role="img" />
+      <div role="status" aria-live="polite" className="sr-only">
+        {snap.kind === "parked" ? parkedHint(state) : `${snap.explanation.title}. ${snap.explanation.detail}`}
+      </div>
 
-      {/* Top-left: gear, speed, next turn, speed limit */}
-      <div className="absolute left-6 top-5 flex items-start gap-5">
+      {/* Top-left: gear, speed, speed limit and set speed, next turn */}
+      <div className="absolute left-6 top-5 flex items-start gap-4">
         <div>
-          <div className="flex gap-1.5 text-[13px] font-semibold tracking-[0.2em]">
+          <div className="flex gap-1.5 text-[12px] font-semibold tracking-[0.2em]">
             {"PRND".split("").map((g) => (
-              <span key={g} className={g === gear ? "text-sky-400" : "text-white/35"}>{g}</span>
+              <span key={g} className={g === gear ? "text-slate-900" : "text-slate-400"}>{g}</span>
             ))}
           </div>
           <div className="mt-1 flex items-center gap-2">
-            <ArrowLeft className={`h-5 w-5 ${blink(-1)}`} strokeWidth={3} aria-hidden />
+            <ArrowLeft className={`h-4 w-4 ${blink(-1)}`} strokeWidth={3} aria-hidden />
             <div className="text-center">
-              <div className="text-[54px] font-light leading-none tabular-nums">{snap.speedMph}</div>
-              <div className="text-[11px] font-medium tracking-widest text-white/60">MPH</div>
+              <div className="text-[48px] font-light leading-none tabular-nums">{snap.speedMph}</div>
+              <div className="text-[10px] font-medium tracking-widest text-slate-500">MPH</div>
             </div>
-            <ArrowRight className={`h-5 w-5 ${blink(1)}`} strokeWidth={3} aria-hidden />
+            <ArrowRight className={`h-4 w-4 ${blink(1)}`} strokeWidth={3} aria-hidden />
           </div>
         </div>
-        {driving && (
-          <div className="mt-6 flex items-center gap-2.5 rounded-xl bg-black/45 px-3 py-2 backdrop-blur">
-            <TurnIcon className="h-6 w-6" strokeWidth={2.5} />
-            <div className="leading-tight">
-              <div className="text-[15px] font-semibold tabular-nums">{arriving ? formatDistance(left) : next ? formatDistance(next.inM) : formatDistance(left)}</div>
-              <div className="max-w-[200px] truncate text-[11px] text-white/70">{arriving ? `${t!.destination.name}, on the right` : next ? next.instruction : `Continue to ${t!.destination.name}`}</div>
-            </div>
+        <div className="mt-5 flex flex-col items-center gap-1">
+          <div className="flex h-[48px] w-[38px] flex-col items-center justify-center rounded-md border-2 border-slate-900 bg-white text-slate-900" aria-label={`Speed limit ${SPEED_LIMIT_MPH}`}>
+            <span className="text-[6.5px] font-bold leading-none">SPEED</span>
+            <span className="text-[6.5px] font-bold leading-none">LIMIT</span>
+            <span className="text-[18px] font-bold leading-none">{SPEED_LIMIT_MPH}</span>
           </div>
-        )}
-        <div className="mt-6 flex h-[52px] w-[42px] flex-col items-center justify-center rounded-md border-2 border-black bg-white text-black">
-          <span className="text-[7px] font-bold leading-none">SPEED</span>
-          <span className="text-[7px] font-bold leading-none">LIMIT</span>
-          <span className="text-[20px] font-bold leading-none">25</span>
+          <div className="text-[10px] font-medium text-slate-500" aria-label={`Set speed ${maxMph} miles per hour`}>MAX {maxMph}</div>
         </div>
         {snap.light && (
-          <div className="mt-6 flex flex-col gap-1 rounded-md bg-black/70 p-1.5" aria-label={`Traffic light ${snap.light}`}>
-            <span className={`h-3 w-3 rounded-full ${snap.light === "red" ? "bg-red-500 shadow-[0_0_10px_#ef4444]" : "bg-white/10"}`} />
-            <span className="h-3 w-3 rounded-full bg-white/10" />
-            <span className={`h-3 w-3 rounded-full ${snap.light === "green" ? "bg-green-500 shadow-[0_0_10px_#22c55e]" : "bg-white/10"}`} />
+          <div className="mt-5 flex flex-col gap-1 rounded-md bg-slate-900 p-1.5" aria-label={`Traffic light ${snap.light}`}>
+            <span className={`h-2.5 w-2.5 rounded-full ${snap.light === "red" ? "bg-red-500 shadow-[0_0_8px_#ef4444]" : "bg-white/15"}`} />
+            <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+            <span className={`h-2.5 w-2.5 rounded-full ${snap.light === "green" ? "bg-green-500 shadow-[0_0_8px_#22c55e]" : "bg-white/15"}`} />
+          </div>
+        )}
+        {driving && (
+          <div className="mt-5 flex items-center gap-2 rounded-xl bg-white/80 px-3 py-1.5 shadow-sm backdrop-blur">
+            <TurnIcon className="h-5 w-5 text-slate-700" strokeWidth={2.5} />
+            <div className="leading-tight">
+              <div className="text-[13px] font-semibold tabular-nums">{arriving ? formatDistance(left) : next ? formatDistance(next.inM) : formatDistance(left)}</div>
+              <div className="max-w-[180px] truncate text-[10.5px] text-slate-500">{arriving ? `${t!.destination.name}, on the right` : next ? next.instruction : `Continue to ${t!.destination.name}`}</div>
+            </div>
           </div>
         )}
       </div>
 
       {/* Top-right: status */}
-      <div className="absolute right-6 top-5 text-right text-[12px] text-white/60">
-        <div className="flex items-center justify-end gap-3">
-          {snap.hazards && <TriangleAlert className="h-4 w-4 animate-pulse text-red-400" aria-label="Hazard lights on" />}
-          <span>78%</span>
-          <span>64°F</span>
-        </div>
-        <div className="mt-1 text-[11px] text-sky-300/80">{t?.vehicle?.id ?? "AV"} · Autonomous · no driver</div>
+      <div className="absolute right-6 top-5 flex items-center gap-3 text-[11px] text-slate-500">
+        {snap.hazards && <TriangleAlert className="h-4 w-4 animate-pulse text-red-500" aria-label="Hazard lights on" />}
+        <span>78%</span>
+        <span>64°F</span>
       </div>
 
-      {/* Intent: what the car is doing and why */}
-      <div className="absolute inset-x-0 top-[120px] flex justify-center px-6">
-        <div role="status" aria-live="polite" className={`max-w-[520px] rounded-2xl border px-4 py-2.5 text-center shadow-xl backdrop-blur transition-colors ${TONE[e.tone]}`}>
-          <div className="text-[15px] font-semibold">{e.title}</div>
-          <div className="text-[12px] opacity-80">{e.detail}</div>
-        </div>
-      </div>
-
-      {/* Behind us: off camera, so call it out */}
+      {/* Behind us: off camera, so it's the one thing called out */}
       {snap.behind && (
-        <div className="absolute inset-x-0 bottom-12 flex justify-center">
-          <div className="flex items-center gap-2 rounded-full border border-red-400/40 bg-black/70 px-4 py-1.5 text-[13px]">
-            <span className="h-2.5 w-2.5 animate-[blink_0.5s_steps(2,start)_infinite] rounded-full bg-red-500" />
-            <span className="h-2.5 w-2.5 animate-[blink_0.5s_steps(2,end)_infinite] rounded-full bg-blue-500" />
-            {snap.behind.label} approaching from behind · {snap.behind.m} m
+        <div className="absolute inset-x-0 bottom-6 flex justify-center">
+          <div className="flex items-center gap-2 rounded-full bg-white/85 px-3.5 py-1.5 text-[12px] text-slate-700 shadow-sm backdrop-blur">
+            <span className="h-2 w-2 animate-[blink_0.5s_steps(2,start)_infinite] rounded-full bg-red-500" />
+            <span className="h-2 w-2 animate-[blink_0.5s_steps(2,end)_infinite] rounded-full bg-blue-500" />
+            {snap.behind.label} behind · {snap.behind.m} m
           </div>
         </div>
       )}
-
-      {/* Bottom: what the sensors see */}
-      <div className="absolute bottom-4 left-6 flex gap-3 text-[11px] text-white/55">
-        <span>
-          Seeing <b className="font-semibold text-white/80">{snap.counts.vehicles}</b> vehicles · <b className="font-semibold text-white/80">{snap.counts.people}</b> people
-          {snap.counts.cyclists ? (
-            <>
-              {" "}· <b className="font-semibold text-white/80">{snap.counts.cyclists}</b> cyclist{snap.counts.cyclists > 1 ? "s" : ""}
-            </>
-          ) : null}
-        </span>
-      </div>
-      <div className="absolute bottom-4 right-6 flex items-center gap-3 text-[11px] text-white/55">
-        <span className="flex items-center gap-1.5"><span className="h-1.5 w-5 rounded-full bg-[#3b82f6]" /> Planned path</span>
-        <span className="flex items-center gap-1.5"><span className="h-1.5 w-5 rounded-full bg-amber-400" /> Reacting to</span>
-      </div>
     </div>
   );
 }

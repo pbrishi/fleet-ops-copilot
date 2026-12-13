@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { COMFORT_DECEL, EGO, SCENARIOS, createWorld, explain, overlaps, startScenario, step, type Mode, type ScenarioId, type World } from "./drive";
+import { COMFORT_DECEL, EGO, SCENARIOS, createWorld, cruiseMps, explain, overlaps, startScenario, step, type Mode, type ScenarioId, type World } from "./drive";
 
 const DT = 1 / 30;
 const CRUISE = 7.2;
 const driving: Mode = { kind: "driving", cruise: CRUISE };
 
 // Drive until the scenario finishes, checking safety on every frame.
-function runScenario(id: ScenarioId, seed = 7) {
+function runScenario(id: ScenarioId, seed = 7, cruise = CRUISE) {
+  const driving: Mode = { kind: "driving", cruise };
   let w: World = createWorld(seed, false);
-  w = { ...w, egoV: CRUISE };
+  w = { ...w, egoV: cruise };
   for (let i = 0; i < 60; i++) w = step(w, DT, driving); // settle at cruise
   w = startScenario(w, id);
   const log = { maxDecel: 0, collisions: [] as string[], kinds: new Set<string>(), maxSpeed: 0, overranStop: false, frames: 0 };
@@ -27,16 +28,26 @@ function runScenario(id: ScenarioId, seed = 7) {
 }
 
 describe("driving scenarios", () => {
-  for (const id of SCENARIOS) {
-    it(`${id}: finishes with no contact, comfortable braking, never above cruise`, () => {
-      const { w, log } = runScenario(id);
-      expect(w.scenario, "scenario should finish").toBeUndefined();
-      expect(log.collisions).toEqual([]);
-      expect(log.maxDecel).toBeLessThanOrEqual(COMFORT_DECEL + 1e-6);
-      expect(log.maxSpeed).toBeLessThanOrEqual(CRUISE + 1e-6);
-      expect(log.overranStop).toBe(false);
-    });
+  // At the trip's average pace, at the posted limit, and at the highest speed setting (limit +5).
+  for (const [label, cruise] of [["16 mph", CRUISE], ["limit", cruiseMps(0)], ["limit +5", cruiseMps(5)]] as const) {
+    for (const id of SCENARIOS) {
+      it(`${id} at ${label}: finishes with no contact, comfortable braking, never above the set speed`, () => {
+        const { w, log } = runScenario(id, 7, cruise);
+        expect(w.scenario, "scenario should finish").toBeUndefined();
+        expect(log.collisions).toEqual([]);
+        expect(log.maxDecel).toBeLessThanOrEqual(COMFORT_DECEL + 1e-6);
+        expect(log.maxSpeed).toBeLessThanOrEqual(cruise + 1e-6);
+        expect(log.overranStop).toBe(false);
+      });
+    }
   }
+
+  it("speed setting is the limit plus 0 to 5 mph, never more", () => {
+    expect(cruiseMps(0) * 2.237).toBeCloseTo(25, 0);
+    expect(cruiseMps(5) * 2.237).toBeCloseTo(30, 0);
+    expect(cruiseMps(9)).toBe(cruiseMps(5));
+    expect(cruiseMps(-3)).toBe(cruiseMps(0));
+  });
 
   it("stops for a pedestrian in the crosswalk and explains why", () => {
     const { log } = runScenario("crosswalk");

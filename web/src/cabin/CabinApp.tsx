@@ -19,7 +19,7 @@ const H = 625;
 
 export function CabinApp() {
   return (
-    <RideProvider storageKey="copilot-rides:cabin:v1" timeScale={3}>
+    <RideProvider storageKey="copilot-rides:cabin:v1" timeScale={2}>
       <ProfileProvider>
         <CabinProvider>
           <Cabin />
@@ -148,9 +148,9 @@ function Notes() {
     <section className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-sm text-slate-400 lg:col-span-2">
       <h2 className="font-semibold text-white">Design decisions</h2>
       <ul className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
-        <li><b className="text-slate-200">Show intent, not just perception.</b> The blue path ends exactly where the car plans to stop, the object it&apos;s reacting to turns amber with a label, and a one-line reason explains every slowdown. Unexplained braking is the top source of rider anxiety.</li>
+        <li><b className="text-slate-200">Show intent, not just perception.</b> Like Tesla&apos;s display, the scene carries the intent with no text to read: the blue path ends exactly where the car plans to stop, a stop bar appears at the line, and the object it&apos;s reacting to turns amber. Everything eases instead of snapping. Unexplained braking is the top source of rider anxiety.</li>
         <li><b className="text-slate-200">Two screens, two jobs.</b> The autonomy display builds trust and stays glanceable; the infotainment screen is where riders spend their time. Safety actions (Pull over, Help) are on the dock on every tab.</li>
-        <li><b className="text-slate-200">Tested driving behaviour.</b> Each road scenario runs in a pure simulation with unit tests: no contact, braking under 2.5 m/s², never past a stop line while held, at least 1.5 m for cyclists.</li>
+        <li><b className="text-slate-200">Tested driving behaviour.</b> Each road scenario runs in a pure simulation with unit tests: no contact, braking under 2.5 m/s², never past a stop line while held, at least 1.5 m for cyclists, at every speed setting.</li>
         <li><b className="text-slate-200">The planner sets the trip speed.</b> Stopping for a pedestrian slows the same trip state machine the phone app uses, so the ETA and fare stay honest.</li>
         <li><b className="text-slate-200">Voice can&apos;t drive.</b> The assistant handles tasks (coffee, table, ETA, climate, music). &quot;Pull over&quot; only opens the emergency sheet, where the rider confirms with a tap.</li>
         <li><b className="text-slate-200">Each task becomes a widget</b> that updates live (order received → preparing → ready by your arrival time). Partners are fictional and everything is simulated.</li>
