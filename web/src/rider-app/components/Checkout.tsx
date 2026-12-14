@@ -7,6 +7,7 @@ import { metersToMiles } from "../geo";
 import { fareBreakdown, usd } from "../pricing";
 import { useProfile } from "../ProfileProvider";
 import { useRide } from "../RideProvider";
+import { Label, RideSteps, glass, pill } from "@/rides/ui";
 
 export function Payment() {
   const { state, dispatch } = useRide();
@@ -29,18 +30,24 @@ export function Payment() {
 
   return (
     <div className="flex h-full flex-col px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[calc(var(--status-bar,env(safe-area-inset-top))+1.5rem)]">
-      <div className="text-xs uppercase tracking-wider text-slate-400">Trip complete</div>
-      <h2 className="mt-1 text-2xl font-semibold text-white">{t.destination.name}</h2>
+      <RideSteps size="sm" />
+      <div className="mt-5">
+        <Label tone="emerald">Trip complete</Label>
+      </div>
+      <h2 className="mt-0.5 text-2xl font-semibold text-white">{t.destination.name}</h2>
       {t.endedEarly && <p className="mt-1 text-xs text-amber-200">Ended early after an emergency stop. You&apos;re charged only for the distance travelled.</p>}
+      {t.detour && !t.endedEarly && <p className="mt-1 text-xs text-amber-200">{t.detour.reason}: rerouted around {t.detour.where.replace(/ closed.*/, "")}. Same quoted fare.</p>}
 
-      <div className="mt-8 text-center">
-        <div className="text-sm text-slate-400">Total</div>
+      <div className={`${glass} mt-6 p-5 text-center`}>
+        <div className="flex items-center justify-center gap-2 text-sm text-white/60">
+          <CreditCard className="h-4 w-4" /> Total
+        </div>
         <BlurFade inView={false} delay={0.1}>
-          <div className="mt-1 text-5xl font-semibold tabular-nums text-white">{usd(total)}</div>
+          <div className="mt-1 text-5xl font-extralight tabular-nums text-white">{usd(total)}</div>
         </BlurFade>
       </div>
 
-      <ul className="mt-8 space-y-2 rounded-2xl border border-white/10 bg-white/[0.04] p-4 text-sm">
+      <ul className={`${glass} mt-3 space-y-2 p-4 text-sm`}>
         {rows.map(([label, value]) => (
           <li key={label} className="flex justify-between text-slate-300">
             <span>{label}</span>
@@ -54,10 +61,10 @@ export function Payment() {
       </ul>
 
       <div className="mt-auto space-y-2">
-        <div className="flex items-center gap-2 rounded-2xl border border-white/10 px-4 py-3 text-sm text-slate-300">
+        <div className="flex items-center gap-2 rounded-full bg-white/[0.06] px-4 py-3 text-sm text-slate-300 ring-1 ring-inset ring-white/10">
           <CreditCard className="h-4 w-4" /> Visa •••• 4242 <span className="ml-auto text-xs text-slate-500">test card</span>
         </div>
-        <button onClick={pay} disabled={paying} className="w-full rounded-2xl bg-white py-3.5 text-[15px] font-semibold text-slate-950 transition active:scale-[0.98] disabled:opacity-60">
+        <button onClick={pay} disabled={paying} className={`${pill.light} w-full py-3.5 text-[15px]`}>
           {paying ? "Processing…" : `Pay ${usd(total)}`}
         </button>
         <p className="text-center text-[11px] text-slate-500">Demo payment. Stripe test mode (no real money) is coming in the next phase.</p>
@@ -101,7 +108,8 @@ export function Complete() {
 
   return (
     <div className="flex h-full flex-col overflow-y-auto px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[calc(var(--status-bar,env(safe-area-inset-top))+2rem)]">
-      <div className="flex flex-col items-center text-center">
+      <RideSteps size="sm" />
+      <div className="mt-6 flex flex-col items-center text-center">
         <BlurFade inView={false}>
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-slate-950">
             <Check className="h-7 w-7" />
@@ -120,7 +128,7 @@ export function Complete() {
             <Stars value={overall} onChange={setOverall} label="Overall" />
           </div>
 
-          <div className="mt-6 rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+          <div className={`${glass} mt-6 p-4`}>
             <div className="text-xs uppercase tracking-wider text-slate-500">Tell us more (optional)</div>
             <ul className="mt-3 space-y-3">
               {CATEGORIES.map((c) => (
@@ -133,7 +141,7 @@ export function Complete() {
           </div>
 
           <div className="mt-auto space-y-2 pt-6">
-            <button onClick={submit} disabled={!overall} className="w-full rounded-2xl bg-gradient-to-r from-sky-500 to-indigo-500 py-3.5 text-[15px] font-semibold text-white disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-400">
+            <button onClick={submit} disabled={!overall} className={`${pill.primary} w-full py-3.5 text-[15px]`}>
               {overall ? "Submit rating" : "Tap the stars to rate"}
             </button>
             <button onClick={() => dispatch({ type: "DONE" })} className="w-full py-2 text-sm text-slate-400">

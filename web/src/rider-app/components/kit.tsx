@@ -2,12 +2,13 @@
 
 import type { ReactNode } from "react";
 import { BlurFade } from "@/components/ui/blur-fade";
+import { pill } from "@/rides/ui";
 import type { VehicleInfo } from "../trip";
 
-// Glassy bottom sheet that sits over the full-screen map.
+// Smoked-glass bottom sheet over the full-screen map: the same panel style as the in-car screens.
 export function Sheet({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`absolute inset-x-0 bottom-0 z-[500] rounded-t-[28px] border-t border-white/10 bg-slate-950/85 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-12px_40px_rgba(0,0,0,0.45)] backdrop-blur-xl ${className}`}>
+    <div className={`absolute inset-x-0 bottom-0 z-[500] rounded-t-[28px] bg-[#0b0d12]/80 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3 text-white shadow-[0_-12px_40px_rgba(0,0,0,0.45)] ring-1 ring-inset ring-white/10 backdrop-blur-2xl ${className}`}>
       <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/15" />
       {children}
     </div>
@@ -31,7 +32,7 @@ export function Toast({ text }: { text?: string }) {
   return (
     <div className="absolute inset-x-4 top-[calc(var(--status-bar,env(safe-area-inset-top))+0.5rem)] z-[700]">
       <BlurFade duration={0.25} direction="down" offset={8} inView={false}>
-        <div role="status" className="rounded-2xl border border-white/10 bg-slate-900/95 px-4 py-3 text-sm text-slate-100 shadow-xl backdrop-blur">{text}</div>
+        <div role="status" className="rounded-2xl bg-black/70 px-4 py-3 text-sm text-slate-100 shadow-xl ring-1 ring-inset ring-white/10 backdrop-blur-2xl">{text}</div>
       </BlurFade>
     </div>
   );
@@ -39,7 +40,7 @@ export function Toast({ text }: { text?: string }) {
 
 export function VehicleCard({ v, compact = false }: { v: VehicleInfo; compact?: boolean }) {
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.04] p-3">
+    <div className="flex items-center gap-3 rounded-[18px] bg-white/[0.05] p-3 ring-1 ring-inset ring-white/10">
       <div className="relative flex h-12 w-16 shrink-0 items-center justify-center rounded-xl bg-gradient-to-b from-slate-700 to-slate-800">
         <span className="absolute -top-1 h-1.5 w-6 rounded-full shadow-[0_0_10px_currentColor]" style={{ background: v.roofLight.hex, color: v.roofLight.hex }} />
         <span className="text-2xl">🚘</span>
@@ -61,8 +62,8 @@ export function ActionButton({ children, onClick, disabled, tone = "neutral", la
       onClick={onClick}
       disabled={disabled}
       aria-label={label}
-      className={`flex flex-1 flex-col items-center gap-1 rounded-2xl border px-2 py-2.5 text-[11px] transition active:scale-95 disabled:opacity-40 ${
-        tone === "danger" ? "border-rose-500/40 bg-rose-500/15 text-rose-100" : "border-white/10 bg-white/[0.05] text-slate-200 hover:bg-white/[0.08]"
+      className={`flex flex-1 flex-col items-center gap-1 rounded-[18px] px-2 py-2.5 text-[11px] ring-1 ring-inset transition active:scale-95 disabled:opacity-40 ${
+        tone === "danger" ? "bg-rose-600/25 text-rose-100 ring-rose-500/30" : "bg-white/[0.07] text-slate-200 ring-white/10 hover:bg-white/[0.1]"
       }`}
     >
       {children}
@@ -76,7 +77,7 @@ export function PrimaryButton({ children, onClick, disabled, label }: { children
       onClick={onClick}
       disabled={disabled}
       aria-label={label}
-      className="w-full rounded-2xl bg-gradient-to-r from-sky-500 to-indigo-500 py-3.5 text-[15px] font-semibold text-white shadow-lg shadow-sky-500/20 transition active:scale-[0.98] disabled:from-slate-700 disabled:to-slate-700 disabled:text-slate-400 disabled:shadow-none"
+      className={`${pill.primary} w-full py-3.5 text-[15px]`}
     >
       {children}
     </button>

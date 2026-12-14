@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, ArrowUp, CornerUpLeft, Flag, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Construction, CornerUpLeft, Flag, TriangleAlert } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { formatDistance, nextManeuver } from "../rider-app/geo";
 import { useRide } from "../rider-app/RideProvider";
@@ -16,7 +16,9 @@ function parkedHint(state: State) {
   const t = state.trip;
   if (state.phase === "arrived_destination") return "You've arrived. Take your belongings.";
   if (state.phase === "stopped_safe") return "Stopped at the curb. Tap Continue when you're ready.";
-  if (state.phase !== "boarding" || !t) return "Pick a destination on the center screen to get going.";
+  if (state.phase === "en_route") return "Driving to pick up the rider.";
+  if (state.phase === "arrived_pickup") return "Parked at the pickup. Waiting for the rider.";
+  if (state.phase !== "boarding" || !t) return "Book a ride in the Copilot Rides app to get going.";
   const n = unbeltedSeats(t).length;
   return n ? `Waiting for ${n} seatbelt${n === 1 ? "" : "s"}. Tap Fasten seatbelt on the center screen.` : "Everyone's buckled. Tap Start ride on the center screen.";
 }
@@ -122,6 +124,16 @@ export function AutonomyScreen() {
         <span>78%</span>
         <span>64°F</span>
       </div>
+
+      {/* Road closure: the one other thing called out, briefly, as the car takes the new route */}
+      {driving && t?.detour && state.simTime - t.detour.at < 40 && !snap.behind && (
+        <div className="absolute inset-x-0 bottom-6 flex justify-center">
+          <div className="flex items-center gap-2 rounded-full bg-white/85 px-3.5 py-1.5 text-[12px] text-slate-700 shadow-sm backdrop-blur">
+            <Construction className="h-4 w-4 text-amber-500" />
+            {t.detour.reason} · {t.detour.where} · New route
+          </div>
+        </div>
+      )}
 
       {/* Behind us: off camera, so it's the one thing called out */}
       {snap.behind && (

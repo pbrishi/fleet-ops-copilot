@@ -42,6 +42,7 @@ export default function RideMap({
   bottomPadding = 260,
   dest,
   followZoom = 16,
+  closure,
 }: {
   rider?: LatLng;
   cars?: MapCar[];
@@ -50,6 +51,7 @@ export default function RideMap({
   bottomPadding?: number;
   dest?: LatLng;
   followZoom?: number;
+  closure?: LatLng; // a closed road the route goes around
 }) {
   return (
     <MapContainer center={fit[0] ?? [37.7879, -122.4075]} zoom={15} zoomControl={false} attributionControl={false} zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false} style={{ height: "100%", width: "100%", background: "#0b1120" }}>
@@ -73,6 +75,12 @@ export default function RideMap({
         <>
           <CircleMarker center={dest} radius={13} pathOptions={{ color: "#34d399", weight: 2, fillColor: "#34d399", fillOpacity: 0.15 }} />
           <CircleMarker center={dest} radius={5} pathOptions={{ color: "#ffffff", weight: 2, fillColor: "#10b981", fillOpacity: 1 }} />
+        </>
+      )}
+      {closure && (
+        <>
+          <CircleMarker center={closure} radius={18} pathOptions={{ color: "#f43f5e", weight: 0, fillColor: "#f43f5e", fillOpacity: 0.22 }} />
+          <CircleMarker center={closure} radius={7} pathOptions={{ color: "#ffffff", weight: 2.5, fillColor: "#e11d48", fillOpacity: 1 }} />
         </>
       )}
       {rider && (

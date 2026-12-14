@@ -1,27 +1,23 @@
 "use client";
 
-import { Bell, CalendarCheck, Car, ChevronDown, ChevronUp, Coffee, Home, Lock, LockOpen, MapPin, MessageCircle, Mic, Music2, Navigation, Pause, Play, Send, Settings, ShieldAlert, SkipBack, SkipForward, Volume2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { useFleet } from "@/components/FleetProvider";
+import { Bell, CalendarCheck, Car, CreditCard, ChevronDown, ChevronUp, Coffee, Home, Lock, LockOpen, MapPin, MessageCircle, Mic, Music2, Navigation, Pause, Play, Send, Settings, ShieldAlert, SkipBack, SkipForward, Volume2, X } from "lucide-react";
+import { useEffect, useState } from "react";
 import { BlurFade } from "@/components/ui/blur-fade";
 import { AnnouncementsToggle, ClimateCard } from "../rider-app/components/Cabin";
 import { ChatSheet } from "../rider-app/components/ChatSheet";
 import { ExitGuide, SeatMap, seatsSummary } from "../rider-app/components/Drive";
 import { EmergencySheet } from "../rider-app/components/EmergencySheet";
-import { quoteFor } from "../rider-app/components/Home";
 import RideMap from "../rider-app/components/RideMapPanel";
 import { formatDistance, nextManeuver } from "../rider-app/geo";
 import { PLAYLISTS, playlistById } from "../rider-app/music";
-import { RIDER_HOME, SUGGESTED_PLACES, type Place } from "../rider-app/places";
+import { RIDER_HOME } from "../rider-app/places";
 import { usd } from "../rider-app/pricing";
 import { DEFAULT_TEMP_F, preferredTemp, useProfile } from "../rider-app/ProfileProvider";
-import { STORAGE_KEY, useRide } from "../rider-app/RideProvider";
-import { fetchRoute } from "../rider-app/routing";
-import { CRUISE_MPS, RIDER_SEAT, blockedReason, remainingM, type State } from "../rider-app/trip";
-import { nearbyCars, vehicleInfo } from "../rider-app/vehicles";
+import { useRide } from "../rider-app/RideProvider";
+import { CRUISE_MPS, RIDER_SEAT, blockedReason, remainingM, tripProgress, type State } from "../rider-app/trip";
+import { DetourNotice, Label, ProgressBar, RideSteps, STEPS, SeatbeltIcon, glass, pill } from "../rides/ui";
 import { useCabinUI, type Tab } from "./CabinProvider";
 import { MAX_OFFSET_MPH, SPEED_LIMIT_MPH } from "./drive";
-import { boardedState } from "./demo";
 import { COFFEE_SHOP, RESTAURANT, taskStatus, type Task } from "./tasks";
 import { useAssistant } from "./useAssistant";
 import { Wave } from "./Wave";
@@ -40,19 +36,10 @@ function useNow(ms = 1000) {
   return now;
 }
 
-// Name from the phone app (/ride), if the visitor signed in there on this device.
-function riderName() {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}").riderName || "Rider";
-  } catch {
-    return "Rider";
-  }
-}
-
 // Navigation and entertainment display (Rivian-inspired): widgets, map, music, cabin controls,
 // and a voice assistant that turns requests into task widgets.
 export function InfotainmentScreen({ assistant }: { assistant: ReturnType<typeof useAssistant> }) {
-  const { state, dispatch } = useRide();
+  const { state, dispatch, sync } = useRide();
   const { tab, setTab, sheet, setSheet } = useCabinUI();
   const now = useNow();
 
@@ -63,12 +50,14 @@ export function InfotainmentScreen({ assistant }: { assistant: ReturnType<typeof
     if (["arrived_destination", "stopped_safe", "boarding"].includes(phase)) setTab("home");
   }, [phase, setTab]);
 
-  // The cabin doesn't take payment: the card on file is charged when the trip ends.
+  // Payment belongs to the phone app. With no phone following the ride, the card on file is charged
+  // automatically, and the car resets for its next rider a little after the trip.
+  const appOpen = sync.clients.app;
   useEffect(() => {
-    if (phase !== "payment") return;
-    const id = setTimeout(() => dispatch({ type: "PAID" }), 900);
+    if (appOpen || (phase !== "payment" && phase !== "complete")) return;
+    const id = setTimeout(() => dispatch(phase === "payment" ? { type: "PAID" } : { type: "DONE" }), phase === "payment" ? 1500 : 15000);
     return () => clearTimeout(id);
-  }, [phase, dispatch]);
+  }, [phase, dispatch, appOpen]);
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-[#0b0f17] font-sans text-white [--status-bar:0px]">
@@ -109,7 +98,7 @@ export function InfotainmentScreen({ assistant }: { assistant: ReturnType<typeof
 function Rail({ now }: { now: Date | null }) {
   const { state, dispatch } = useRide();
   const doors = state.trip?.doors ?? "locked";
-  const name = useMemo(() => (typeof window === "undefined" ? "R" : riderName()), []);
+  const name = state.riderName ?? "Rider";
   const unlock = () => dispatch(doors === "locked" ? { type: "UNLOCK" } : { type: "NOTIFY", text: "Doors lock automatically when the ride starts." });
   return (
     <div className="relative z-10 flex w-[64px] shrink-0 flex-col items-center gap-4 border-r border-white/[0.06] bg-[#0b0d12] py-4 text-slate-300">
@@ -173,121 +162,128 @@ function Scenery() {
 }
 
 // Panels are smoked glass over the wallpaper, like a production car UI rather than web cards.
-const card = "rounded-[22px] bg-black/40 text-white ring-1 ring-inset ring-white/10 backdrop-blur-2xl shadow-[0_10px_30px_rgba(0,0,0,0.25)]";
+const card = glass;
 const darkCard = card;
 
 function TripWidget() {
-  const { state, dispatch } = useRide();
+  const { state, dispatch, sync } = useRide();
   const t = state.trip;
   const now = useNow(5000);
+  const phase = state.phase;
 
-  if (!t || ["home", "signed_out", "matching"].includes(state.phase)) return <StartRideWidget />;
+  if (!t || ["home", "signed_out"].includes(phase)) return <IdleWidget />;
 
-  if (state.phase === "boarding") {
+  let body: React.ReactNode;
+  if (phase === "matching" || phase === "en_route") {
+    const mins = Math.max(1, Math.round(remainingM(state) / CRUISE_MPS / 60));
+    body = (
+      <>
+        <Label>{phase === "matching" ? "Ride requested" : "Heading to pickup"}</Label>
+        <div className="mt-0.5 text-[17px] font-semibold">{phase === "matching" ? `Assigning a car for ${state.riderName ?? "your rider"}` : `Picking up ${state.riderName ?? "your rider"}`}</div>
+        <div className="text-[12px] text-white/55">{phase === "matching" ? `To ${t.destination.name}` : `${t.pickup.name} · ${mins} min · then ${t.destination.name}`}</div>
+        {phase === "en_route" && <div className="mt-3"><ProgressBar value={t.pickupRoute ? t.travelledM / Math.max(1, t.pickupRoute.lengthM) : 0} /></div>}
+      </>
+    );
+  } else if (phase === "arrived_pickup") {
+    const unlocked = t.doors === "unlocked";
+    body = (
+      <>
+        <Label tone="emerald">At pickup · {t.pickup.name}</Label>
+        <div className="mt-0.5 text-[17px] font-semibold">{unlocked ? "Doors unlocked. Welcome!" : `Waiting for ${state.riderName ?? "the rider"}`}</div>
+        <div className="text-[12px] text-white/55">{unlocked ? "Get in and take a seat." : t.riderAtCar ? "Rider is at the car. Unlock from the app or the door button." : "Rider is walking to the car."}</div>
+      </>
+    );
+  } else if (phase === "boarding") {
     const { waiting } = seatsSummary(t);
     const ready = !blockedReason(state, { type: "START" });
     const mine = t.seats[RIDER_SEAT];
-    return (
-      <div className={`${card} p-4`}>
-        <div className="text-[11px] font-medium uppercase tracking-wider text-sky-300">Welcome aboard · {t.vehicle?.id}</div>
+    body = (
+      <>
+        <Label>Welcome aboard · {t.vehicle?.id}</Label>
         <div className="mt-0.5 text-[17px] font-semibold">To {t.destination.name}</div>
         <div className="text-[12px] text-white/55">About {t.quote.minutes} min · {usd(t.quote.fare)}</div>
-        <div className={`mt-3 rounded-xl px-3 py-2 text-[12px] ${ready ? "bg-emerald-400/15 text-emerald-200" : "bg-amber-400/15 text-amber-200"}`}>
+        <div className={`mt-3 flex items-center gap-2 rounded-xl px-3 py-2 text-[12px] ${ready ? "bg-emerald-400/15 text-emerald-200" : "bg-amber-400/15 text-amber-200"}`}>
+          <SeatbeltIcon className="h-4 w-4 shrink-0" />
           {ready ? "Everyone's buckled. Ready when you are." : `Waiting for ${waiting} seatbelt${waiting === 1 ? "" : "s"}.`}
         </div>
         <div className="mt-3 flex gap-2">
           {!mine.belted && (
-            <button onClick={() => dispatch({ type: "BELT", seat: RIDER_SEAT })} aria-label="Fasten my seatbelt (demo)" className="flex-1 rounded-full border border-white/20 py-2 text-[13px] font-medium">
+            <button onClick={() => dispatch({ type: "BELT", seat: RIDER_SEAT })} aria-label="Fasten my seatbelt (demo)" className={`${pill.ghost} flex-1 py-2 text-[13px]`}>
               Fasten seatbelt
             </button>
           )}
-          <button onClick={() => dispatch({ type: "START" })} disabled={!ready} aria-label="Start ride" className="flex-1 rounded-full bg-sky-500 py-2 text-[13px] font-semibold text-white disabled:bg-white/15 disabled:text-white/40">
+          <button onClick={() => dispatch({ type: "START" })} disabled={!ready} aria-label="Start ride" className={`${pill.primary} flex-1 py-2 text-[13px]`}>
             Start ride
           </button>
         </div>
         <p className="mt-2 text-[10px] text-white/40">Seat sensors are simulated: tap Fasten, or add passengers on the Car tab.</p>
-      </div>
+      </>
     );
-  }
-
-  if (["in_trip", "pulling_over"].includes(state.phase)) {
-    const total = t.tripRoute?.lengthM ?? 1;
-    const pct = Math.min(100, (t.travelledM / total) * 100);
+  } else if (phase === "in_trip" || phase === "pulling_over") {
     const mins = Math.max(1, Math.round(remainingM(state) / CRUISE_MPS / 60));
-    return (
-      <div className={`${card} p-4`}>
+    body = (
+      <>
         <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-sky-300">{state.phase === "pulling_over" ? "Pulling over" : "On the way"}</span>
+          <Label tone={phase === "pulling_over" ? "amber" : "sky"}>{phase === "pulling_over" ? "Pulling over" : "On the way"}</Label>
           <span className="text-[12px] text-white/55">{now ? `Arrive ${clock(arrivalTime(state))}` : ""}</span>
         </div>
         <div className="mt-0.5 text-[17px] font-semibold">{t.destination.name}</div>
         <div className="text-[12px] text-white/55">{mins} min · {formatDistance(remainingM(state))}</div>
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/15">
-          <div className="h-full rounded-full bg-sky-500 transition-[width] duration-1000" style={{ width: `${pct}%` }} />
-        </div>
-      </div>
+        <div className="mt-3"><ProgressBar value={tripProgress(t)} tone={phase === "pulling_over" ? "amber" : "sky"} /></div>
+        {t.detour && <div className="mt-3"><DetourNotice compact /></div>}
+      </>
     );
-  }
-
-  if (state.phase === "arrived_destination" || state.phase === "stopped_safe") {
-    const stopped = state.phase === "stopped_safe";
-    return (
-      <div className={`${darkCard} p-4`}>
-        <div className={`text-[11px] font-medium uppercase tracking-wider ${stopped ? "text-amber-300" : "text-emerald-300"}`}>{stopped ? "Stopped safely" : "You've arrived"}</div>
+  } else if (phase === "arrived_destination" || phase === "stopped_safe") {
+    const stopped = phase === "stopped_safe";
+    body = (
+      <>
+        <Label tone={stopped ? "amber" : "emerald"}>{stopped ? "Stopped safely" : "You've arrived"}</Label>
         <div className="mb-3 text-[17px] font-semibold">{stopped ? "Parked at the curb" : t.destination.name}</div>
         <ExitGuide />
         <div className="mt-3 flex gap-2">
           {stopped && (
-            <button onClick={() => dispatch({ type: "RESUME" })} className="flex-1 rounded-full bg-sky-500 py-2 text-[13px] font-semibold">
+            <button onClick={() => dispatch({ type: "RESUME" })} className={`${pill.primary} flex-1 py-2 text-[13px]`}>
               Continue
             </button>
           )}
-          <button onClick={() => dispatch({ type: "END_TRIP" })} aria-label="End trip" className="flex-1 rounded-full bg-white py-2 text-[13px] font-semibold text-slate-900">
+          <button onClick={() => dispatch({ type: "END_TRIP" })} aria-label="End trip" className={`${pill.light} flex-1 py-2 text-[13px]`}>
             {stopped ? "End trip here" : `End trip · ${usd(t.quote.fare)}`}
           </button>
         </div>
-      </div>
+      </>
     );
+  } else {
+    body = <CompleteBody appOpen={sync.clients.app} />;
   }
 
-  // payment / complete
-  return <CompleteWidget />;
-}
-
-function StartRideWidget() {
-  const { state, dispatch } = useRide();
-  const { vehicles } = useFleet();
-  const [busy, setBusy] = useState<string | null>(null);
-  const start = async (place: Place) => {
-    setBusy(place.id);
-    const car = nearbyCars(vehicles, RIDER_HOME.pos, 1)[0]?.v ?? vehicles[0];
-    const tripRoute = await fetchRoute(RIDER_HOME.pos, place.pos);
-    dispatch({ type: "RESTORE", state: boardedState({ riderName: riderName(), destination: place, quote: quoteFor(place), vehicle: vehicleInfo(car), tripRoute, simTime: state.simTime }) });
-    setBusy(null);
-  };
   return (
     <div className={`${card} p-4`}>
-      <div className="text-[11px] font-medium uppercase tracking-wider text-sky-300">Demo · you&apos;re in the car at {RIDER_HOME.name}</div>
-      <div className="mt-0.5 text-[17px] font-semibold">Where are we going?</div>
-      <ul className="mt-2 divide-y divide-white/10">
-        {SUGGESTED_PLACES.slice(0, 4).map((p) => (
-          <li key={p.id}>
-            <button onClick={() => start(p)} disabled={!!busy} aria-label={`Ride to ${p.name}`} className="flex w-full items-center gap-3 py-2 text-left disabled:opacity-50">
-              <span className="text-xl">{p.emoji}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-[13px] font-medium">{p.name}</span>
-                <span className="block text-[11px] text-white/55">{busy === p.id ? "Getting route…" : `${quoteFor(p).minutes} min · ${usd(quoteFor(p).fare)}`}</span>
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      <div className="mb-3">
+        <RideSteps size="sm" />
+      </div>
+      {body}
     </div>
   );
 }
 
-function CompleteWidget() {
-  const { state, dispatch } = useRide();
+// No ride: the car waits for a booking. Rides are booked in the phone app, never from the car.
+function IdleWidget() {
+  return (
+    <div className={`${card} p-4`}>
+      <Label>Available</Label>
+      <div className="mt-0.5 text-[17px] font-semibold">Book your ride in the Copilot Rides app</div>
+      <div className="mt-1 text-[12px] text-white/55">This screen follows your trip from the moment you book: car on the way, doors, seatbelts, route and payment.</div>
+      <div className="mt-3 flex items-center gap-2 text-white/45">
+        {STEPS.map(({ id, Icon }) => (
+          <Icon key={id} className="h-4 w-4" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CompleteBody({ appOpen }: { appOpen: boolean }) {
+  const { state } = useRide();
   const { update } = useProfile();
   const t = state.trip!;
   const [stars, setStars] = useState(0);
@@ -295,23 +291,24 @@ function CompleteWidget() {
     setStars(n);
     update((p) => ({ ...p, ratings: [...p.ratings, { at: new Date().toISOString(), vehicleId: t.vehicle?.id, overall: n }].slice(-50) }));
   };
+  const paying = state.phase === "payment";
   return (
-    <div className={`${card} p-4`}>
-      <div className="text-[11px] font-medium uppercase tracking-wider text-emerald-300">Trip complete</div>
-      <div className="mt-0.5 text-[17px] font-semibold">{state.phase === "payment" ? "Charging your card…" : `${usd(t.finalFare ?? t.quote.fare)} charged`}</div>
-      <div className="text-[12px] text-white/55">Receipt in the Copilot Rides app. Don&apos;t forget your belongings.</div>
+    <>
+      <Label tone="emerald">Trip complete</Label>
+      <div className="mt-0.5 flex items-center gap-2 text-[17px] font-semibold">
+        <CreditCard className="h-4 w-4 text-white/70" />
+        {paying ? (appOpen ? `Confirm ${usd(t.finalFare ?? t.quote.fare)} in the app` : "Charging your card…") : `${usd(t.finalFare ?? t.quote.fare)} charged`}
+      </div>
+      <div className="text-[12px] text-white/55">{paying ? "Payment happens in the Copilot Rides app." : "Receipt in the Copilot Rides app. Don't forget your belongings."}</div>
       <div className="mt-3 flex items-center gap-1" role="radiogroup" aria-label="Rate your ride">
         {[1, 2, 3, 4, 5].map((n) => (
-          <button key={n} onClick={() => rate(n)} role="radio" aria-checked={stars === n} aria-label={`${n} star${n > 1 ? "s" : ""}`} className={`text-2xl ${n <= stars ? "text-amber-400" : "text-slate-300"}`}>
+          <button key={n} onClick={() => rate(n)} role="radio" aria-checked={stars === n} aria-label={`${n} star${n > 1 ? "s" : ""}`} className={`text-2xl ${n <= stars ? "text-amber-400" : "text-white/30"}`}>
             ★
           </button>
         ))}
         {stars > 0 && <span className="ml-2 text-[12px] text-emerald-300">Thanks!</span>}
       </div>
-      <button onClick={() => dispatch({ type: "DONE" })} disabled={state.phase !== "complete"} className="mt-3 w-full rounded-full bg-sky-500 py-2 text-[13px] font-semibold text-white disabled:opacity-40">
-        Start another ride
-      </button>
-    </div>
+    </>
   );
 }
 
@@ -420,7 +417,7 @@ function NavTab() {
     return (
       <div className="absolute inset-0">
         <RideMap fit={[RIDER_HOME.pos]} rider={RIDER_HOME.pos} bottomPadding={80} followZoom={15} />
-        <div className="absolute left-4 top-4 rounded-2xl bg-slate-900/85 px-4 py-3 text-sm">Pick a destination on Home to start a ride.</div>
+        <div className={`${card} absolute left-4 top-4 px-4 py-3 text-sm`}>Book a ride in the Copilot Rides app. The route shows here.</div>
       </div>
     );
   }
@@ -435,7 +432,13 @@ function NavTab() {
         cars={t.carPos && t.vehicle ? [{ id: t.vehicle.id, pos: t.carPos, color: "#38bdf8", highlight: true }] : []}
         fit={driving && t.carPos ? [t.carPos, t.destination.pos] : t.tripRoute.points}
         bottomPadding={140}
+        closure={t.detour?.closedAt}
       />
+      {driving && t.detour && (
+        <div className="absolute bottom-4 left-4 z-[500] w-[340px]">
+          <div className={`${card} p-1.5`}><DetourNotice compact /></div>
+        </div>
+      )}
       {driving && (
         <div className="absolute left-4 top-4 z-[500] flex items-center gap-3 rounded-2xl bg-sky-700 px-4 py-3 shadow-xl">
           <Navigation className="h-7 w-7" />

@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { PLAYLISTS } from "../rider-app/music";
 import { useProfile } from "../rider-app/ProfileProvider";
 import { useRide } from "../rider-app/RideProvider";
-import { remainingM, type State } from "../rider-app/trip";
+import { remainingM, tripProgress, type State } from "../rider-app/trip";
 import { SCENARIOS, clampOffset, createWorld, cruiseMps, detected, explain, features, startScenario, step, type Explanation, type Mode, type ScenarioId, type World } from "./drive";
 import { taskFromAction, type AssistantAction, type Task } from "./tasks";
 
@@ -132,7 +132,7 @@ export function CabinProvider({ children }: { children: React.ReactNode }) {
       const w = world.current;
 
       // Trip state follows the planner's speed, so slowing for a pedestrian also moves the ETA.
-      if (s.phase === "in_trip" && now - lastSync > 400 && s.trip && Math.abs(s.trip.speedMps - w.egoV) > 0.25) {
+      if (s.phase === "in_trip" && now - lastSync > 700 && s.trip && Math.abs(s.trip.speedMps - w.egoV) > 0.4) {
         lastSync = now;
         dispatch({ type: "ADJUST_SPEED", mps: w.egoV });
       }
@@ -151,7 +151,7 @@ export function CabinProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const s = stateRef.current;
     if (s.phase !== "in_trip" || !s.trip?.tripRoute || world.current.scenario) return;
-    const progress = travelled / s.trip.tripRoute.lengthM;
+    const progress = tripProgress(s.trip);
     const idx = SCENARIO_AT.findIndex((p, i) => progress >= p && !fired.current.has(i));
     if (idx < 0 || remainingM(s) < MIN_LEFT_FOR_SCENARIO_M) return;
     fired.current.add(idx);

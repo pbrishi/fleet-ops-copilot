@@ -10,7 +10,7 @@
 //   6. At drop-off, if the cameras see traffic approaching on the left, the left doors stay locked
 //      until it has passed; the rider exits on the curb (right) side.
 
-import { pointAt, metersToMiles, type LatLng, type Route } from "./geo";
+import { makeRoute, pointAt, metersToMiles, type LatLng, type Route } from "./geo";
 import type { Place } from "./places";
 import { quoteFare } from "./pricing";
 
@@ -48,6 +48,15 @@ export interface DropOff {
   trafficClearsAt?: number; // simTime when the camera stops seeing traffic
 }
 
+// A road closure the car routed around. The quoted fare stays the same: the rider never pays for a detour.
+export interface Detour {
+  reason: string; // "Protest march"
+  where: string; // "5th St closed at Market St"
+  closedAt: LatLng;
+  at: number; // simTime
+  addedM: number; // extra distance versus the original route
+}
+
 export interface Trip {
   pickup: { name: string; pos: LatLng };
   destination: Place;
@@ -69,6 +78,8 @@ export interface Trip {
   tripStartedAt?: number;
   tripEndedAt?: number;
   tripDistanceM: number;
+  distanceBeforeM?: number; // driven on earlier routes of this trip (before a detour)
+  detour?: Detour;
   endedEarly?: boolean;
   finalFare?: number;
   cancelFee?: number;
@@ -89,7 +100,7 @@ export type Action =
   | { type: "REQUEST"; destination: Place; pickup: { name: string; pos: LatLng }; quote: Trip["quote"] }
   | { type: "MATCHED"; vehicle: VehicleInfo; start: LatLng; pickupRoute: Route; tripRoute: Route }
   | { type: "CANCEL" }
-  | { type: "TICK"; dt: number }
+  | { type: "TICK"; dt: number; holdPhase?: boolean } // holdPhase: synced apps leave time-based phase changes to the server
   | { type: "RIDER_AT_CAR" }
   | { type: "UNLOCK" }
   | { type: "BOARD" }
@@ -100,6 +111,8 @@ export type Action =
   | { type: "EMERGENCY_STOP" }
   | { type: "RESUME" }
   | { type: "ADJUST_SPEED"; mps: number } // from the driving system (cabin screen), not the rider
+  | { type: "HAIL"; riderName: string; destination: Place; pickup: { name: string; pos: LatLng }; quote: Trip["quote"]; vehicle: VehicleInfo; tripRoute: Route } // rider already at the car
+  | { type: "REROUTE"; route: Route; reason: string; where: string; closedAt: LatLng } // from the driving system
   | { type: "END_TRIP" }
   | { type: "PAID" }
   | { type: "DONE" }
@@ -168,6 +181,11 @@ export function blockedReason(state: State, action: Action): string | null {
   switch (action.type) {
     case "REQUEST":
       return state.phase === "home" ? null : "You already have a trip in progress.";
+    case "HAIL":
+      return ["home", "signed_out"].includes(state.phase) ? null : "You already have a trip in progress.";
+    case "REROUTE":
+      if (state.phase !== "in_trip" || !t?.tripRoute) return "Routes change only while driving.";
+      return t.detour ? "Already on a detour." : null;
     case "CANCEL":
       return ["matching", "en_route", "arrived_pickup"].includes(state.phase) ? null : "This trip can't be cancelled now. Use Pull over or End trip.";
     case "UNLOCK":
@@ -264,8 +282,11 @@ export function reducer(state: State, action: Action): State {
       const fee = state.simTime - (t?.requestedAt ?? 0) <= FREE_CANCEL_SECONDS ? 0 : CANCEL_FEE;
       return { ...state, phase: "home", trip: undefined, notice: fee ? `Trip cancelled. A $${CANCEL_FEE} cancellation fee applies.` : "Trip cancelled. No charge." };
     }
-    case "TICK":
-      return tick(state, action.dt);
+    case "TICK": {
+      const next = tick(state, action.dt);
+      // A synced app only animates between server updates; arriving, stopping etc. come from the server.
+      return action.holdPhase && next.phase !== state.phase ? { ...state, simTime: next.simTime } : next;
+    }
     case "RIDER_AT_CAR":
       return state.phase === "arrived_pickup" && t ? { ...state, trip: { ...t, riderAtCar: true } } : state;
     case "UNLOCK":
@@ -291,6 +312,31 @@ export function reducer(state: State, action: Action): State {
       return { ...state, phase: "pulling_over", notice: undefined };
     case "RESUME":
       return { ...state, phase: "in_trip", notice: undefined, trip: { ...t!, doors: "locked", parked: false, speedMps: CRUISE_MPS } };
+    case "HAIL": {
+      // The rider is standing at the car: run the normal request → match → arrive → unlock → board
+      // sequence so every safety rule (doors, seat sensors, seatbelts) applies from here on.
+      const { pickup } = action;
+      let s: State = state.phase === "signed_out" ? reducer(state, { type: "SIGN_IN", name: action.riderName }) : state;
+      const steps: Action[] = [
+        { type: "REQUEST", destination: action.destination, pickup, quote: action.quote },
+        { type: "MATCHED", vehicle: action.vehicle, start: pickup.pos, pickupRoute: makeRoute([pickup.pos, pickup.pos]), tripRoute: action.tripRoute },
+        { type: "TICK", dt: 1 },
+        { type: "RIDER_AT_CAR" },
+        { type: "UNLOCK" },
+        { type: "BOARD" },
+      ];
+      for (const a of steps) s = reducer(s, a);
+      return { ...s, notice: undefined };
+    }
+    case "REROUTE": {
+      // New route from where the car is now. Distance already driven carries over for the fare and progress.
+      const oldLeft = t!.tripRoute!.lengthM - t!.travelledM;
+      const detour: Detour = { reason: action.reason, where: action.where, closedAt: action.closedAt, at: state.simTime, addedM: Math.max(0, Math.round(action.route.lengthM - oldLeft)) };
+      return {
+        ...state,
+        trip: { ...t!, tripRoute: action.route, travelledM: 0, distanceBeforeM: (t!.distanceBeforeM ?? 0) + t!.travelledM, carPos: action.route.points[0], detour },
+      };
+    }
     case "ADJUST_SPEED":
       // The planner slows for pedestrians, lights and so on. Only while driving normally, and never
       // above the in-car speed setting's ceiling: an emergency pull-over owns the speed until the car has stopped.
@@ -325,7 +371,7 @@ function tick(state: State, dt: number): State {
 
   if (state.phase === "in_trip" && t.tripRoute) {
     const next = advance(t, t.tripRoute, t.speedMps * dt);
-    const withDistance = { ...next, tripDistanceM: next.travelledM };
+    const withDistance = { ...next, tripDistanceM: (t.distanceBeforeM ?? 0) + next.travelledM };
     if (next.travelledM >= t.tripRoute.lengthM) {
       // Parked at the curb: doors unlock, except the traffic side while the cameras see traffic.
       const trafficLeft = cameraSeesTrafficLeft(t);
@@ -349,7 +395,7 @@ function tick(state: State, dt: number): State {
   if (state.phase === "pulling_over" && t.tripRoute) {
     const speed = Math.max(0, t.speedMps - PULL_OVER_DECEL * dt);
     const next = advance(t, t.tripRoute, ((t.speedMps + speed) / 2) * dt);
-    const withDistance = { ...next, tripDistanceM: next.travelledM, speedMps: speed };
+    const withDistance = { ...next, tripDistanceM: (t.distanceBeforeM ?? 0) + next.travelledM, speedMps: speed };
     if (speed === 0) {
       // Pulled over to the curb on the right: same exit-side rules as a normal drop-off.
       const trafficLeft = cameraSeesTrafficLeft(t);
@@ -378,4 +424,11 @@ export function remainingM(state: State) {
   if (state.phase === "en_route") return Math.max(0, (t.pickupRoute?.lengthM ?? 0) - t.travelledM);
   if (["in_trip", "pulling_over"].includes(state.phase)) return Math.max(0, (t.tripRoute?.lengthM ?? 0) - t.travelledM);
   return 0;
+}
+
+// Share of the whole trip driven so far (0 to 1), across detours.
+export function tripProgress(t?: Trip) {
+  if (!t?.tripRoute) return 0;
+  const before = t.distanceBeforeM ?? 0;
+  return Math.min(1, (before + t.travelledM) / Math.max(1, before + t.tripRoute.lengthM));
 }

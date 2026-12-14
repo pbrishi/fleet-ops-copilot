@@ -13,13 +13,19 @@ import { CabinProvider, useCabinUI } from "./CabinProvider";
 import { SCENARIOS, type ScenarioId } from "./drive";
 import { InfotainmentScreen, SUGGESTIONS } from "./InfotainmentScreen";
 import { useAssistant } from "./useAssistant";
+import { useFleet } from "@/components/FleetProvider";
+import { quoteFor } from "../rider-app/components/Home";
+import { RIDER_HOME, SUGGESTED_PLACES, type Place } from "../rider-app/places";
+import { fetchRoute } from "../rider-app/routing";
+import { nearbyCars, vehicleInfo } from "../rider-app/vehicles";
+import { ActivityLog, SyncStatus } from "../rides/ui";
 
 const W = 1000;
 const H = 625;
 
 export function CabinApp() {
   return (
-    <RideProvider storageKey="copilot-rides:cabin:v1" timeScale={2}>
+    <RideProvider storageKey="copilot-rides:cabin:v1" timeScale={2} client="cabin">
       <ProfileProvider>
         <CabinProvider>
           <Cabin />
@@ -103,6 +109,7 @@ function Cabin() {
 
       <div className="mx-auto mt-6 grid max-w-[1500px] gap-5 lg:grid-cols-3">
         <DemoControls onSay={assistant.sendText} />
+        <SyncPanel />
         <Notes />
       </div>
     </div>
@@ -139,20 +146,49 @@ const SCENARIO_LABEL: Record<ScenarioId, string> = {
 
 function DemoControls({ onSay }: { onSay: (t: string) => void }) {
   const { trigger, snap } = useCabinUI();
-  const { state } = useRide();
+  const { state, dispatch, closeRoad } = useRide();
+  const { vehicles } = useFleet();
+  const [busy, setBusy] = useState<string | null>(null);
   const driving = state.phase === "in_trip";
+  const idle = ["home", "signed_out"].includes(state.phase);
+  // Stand-in for booking on the phone while standing at the car, for a demo without the phone open.
+  const quickRide = async (place: Place) => {
+    setBusy(place.id);
+    const car = nearbyCars(vehicles, RIDER_HOME.pos, 1)[0]?.v ?? vehicles[0];
+    const tripRoute = await fetchRoute(RIDER_HOME.pos, place.pos);
+    const pickup = { name: RIDER_HOME.name, pos: RIDER_HOME.pos };
+    dispatch({ type: "HAIL", riderName: state.riderName ?? "Rider", destination: place, pickup, quote: quoteFor(place), vehicle: vehicleInfo(car), tripRoute }, { source: "demo" });
+    setBusy(null);
+  };
   return (
     <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-sm">
       <h2 className="font-semibold text-white">Demo controls</h2>
-      <p className="mt-1 text-xs text-slate-400">
-        {driving ? "Road events also happen on their own during the ride. Trigger one now:" : "Pick a destination on the infotainment screen, fasten your seatbelt, and tap Start ride."}
-      </p>
+      {idle ? (
+        <>
+          <p className="mt-1 text-xs text-slate-400">
+            Book in the <Link href="/ride" className="text-sky-300 hover:underline">rider app</Link> and these screens follow along. Or start a quick ride with the rider already at the car:
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {SUGGESTED_PLACES.slice(0, 4).map((p) => (
+              <button key={p.id} onClick={() => quickRide(p)} disabled={!!busy} className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35">
+                {p.emoji} {busy === p.id ? "Getting route…" : p.name}
+                {p.id === "oracle" && <span className="ml-1 text-amber-300">· protest on route</span>}
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <p className="mt-1 text-xs text-slate-400">{driving ? "Road events also happen on their own during the ride. Trigger one now:" : "Fasten your seatbelt and tap Start ride on the center screen (or in the rider app)."}</p>
+      )}
       <div className="mt-3 flex flex-wrap gap-2">
         {SCENARIOS.map((id) => (
           <button key={id} onClick={() => trigger(id)} disabled={!driving || !!snap.scenario} className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35">
             {SCENARIO_LABEL[id]}
           </button>
         ))}
+        <button onClick={closeRoad} disabled={!driving || !!state.trip?.detour} className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-35">
+          🚧 Road closed ahead
+        </button>
       </div>
       <div className="mt-4 text-xs text-slate-400">Say to the assistant (or use the mic on the screen):</div>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -166,6 +202,22 @@ function DemoControls({ onSay }: { onSay: (t: string) => void }) {
   );
 }
 
+function SyncPanel() {
+  const { sync } = useRide();
+  return (
+    <div className="space-y-3">
+      <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-sm">
+        <h2 className="font-semibold text-white">Synced with the rider app</h2>
+        <p className="mt-1 text-xs text-slate-400">Both apps follow one ride session on the server. Open the rider app in another tab (or on your phone with this link):</p>
+        <div className="mt-2">
+          <SyncStatus sync={sync} here="cabin" />
+        </div>
+      </section>
+      <ActivityLog sync={sync} />
+    </div>
+  );
+}
+
 function Notes() {
   return (
     <section className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-sm text-slate-400 lg:col-span-2">
@@ -174,6 +226,8 @@ function Notes() {
         <li><b className="text-slate-200">Show intent, not just perception.</b> Like Tesla&apos;s display, the scene carries the intent with no text to read: the blue path ends exactly where the car plans to stop, a stop bar appears at the line, and the object it&apos;s reacting to turns amber. Everything eases instead of snapping. Unexplained braking is the top source of rider anxiety.</li>
         <li><b className="text-slate-200">Two screens, two jobs.</b> The autonomy display builds trust and stays glanceable; the infotainment screen is where riders spend their time. Safety actions (Pull over, Help) are on the dock on every tab.</li>
         <li><b className="text-slate-200">Tested driving behaviour.</b> Each road scenario runs in a pure simulation with unit tests: no contact, braking under 2.5 m/s², never past a stop line while held, at least 1.5 m for cyclists, at every speed setting.</li>
+        <li><b className="text-slate-200">One ride, two apps.</b> The rider app and these screens follow one ride session on the server. Its state machine applies every command from either side, refuses unsafe ones (start without seatbelts, doors while moving), and logs who did what. Booking and payment stay on the phone.</li>
+        <li><b className="text-slate-200">Detours are explained.</b> A protest march closes 5th St on the way to Oracle Park: both apps show the closure and the new route, and the fare stays as quoted.</li>
         <li><b className="text-slate-200">The planner sets the trip speed.</b> Stopping for a pedestrian slows the same trip state machine the phone app uses, so the ETA and fare stay honest.</li>
         <li><b className="text-slate-200">Voice can&apos;t drive.</b> The assistant handles tasks (coffee, table, ETA, climate, music). &quot;Pull over&quot; only opens the emergency sheet, where the rider confirms with a tap.</li>
         <li><b className="text-slate-200">Each task becomes a widget</b> that updates live (order received → preparing → ready by your arrival time). Partners are fictional and everything is simulated.</li>

@@ -84,12 +84,14 @@ function clearQueue() {
 
 // Watches the trip and announces key moments. Returns the caption currently on screen.
 export function useAnnouncements() {
-  const { state } = useRide();
+  const { state, sync, client } = useRide();
   const { profile } = useProfile();
   const [caption, setCaption] = useState<string | null>(null);
   const said = useRef(new Set<string>());
   const lastNag = useRef(0);
-  const enabled = profile.announcements;
+  // While the in-car screens are following the ride, the car speaks; the phone stays quiet.
+  const carSpeaks = client === "app" && sync.clients.cabin;
+  const enabled = profile.announcements && !carSpeaks;
 
   // Captions follow whichever announcement is actually playing.
   useEffect(() => {

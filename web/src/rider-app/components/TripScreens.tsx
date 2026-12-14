@@ -3,12 +3,11 @@
 import { Bell, Car, Lightbulb, Lock, LockOpen, MessageCircle, ShieldAlert, X } from "lucide-react";
 import { AnimatedCircularProgressBar } from "@/components/ui/animated-circular-progress-bar";
 import { Confetti } from "@/components/ui/confetti";
-import { PulsatingButton } from "@/components/ui/pulsating-button";
-import { RainbowButton } from "@/components/ui/rainbow-button";
+import { DetourNotice, Label, ProgressBar, RideSteps, SeatbeltIcon, pill } from "@/rides/ui";
 import { Ripple } from "@/components/ui/ripple";
 import { usd } from "../pricing";
 import { useRide } from "../RideProvider";
-import { CRUISE_MPS, FREE_CANCEL_SECONDS, blockedReason, remainingM, type State } from "../trip";
+import { CRUISE_MPS, FREE_CANCEL_SECONDS, blockedReason, remainingM, tripProgress, type State } from "../trip";
 import { AnnouncementsToggle, ClimateCard, MusicCard } from "./Cabin";
 import { ExitGuide, NavBanner, SeatMap, seatsSummary } from "./Drive";
 import { ActionButton, PrimaryButton, Sheet, VehicleCard, minutes } from "./kit";
@@ -48,6 +47,7 @@ export function TripMap({ bottom = 330 }: { bottom?: number }) {
         fit={fit}
         bottomPadding={bottom}
         followZoom={17}
+        closure={driving ? t.detour?.closedAt : undefined}
       />
     </div>
   );
@@ -60,11 +60,12 @@ export function Matching() {
     <div className="relative flex h-full flex-col items-center justify-center overflow-hidden bg-slate-950 px-6 text-center">
       <Ripple mainCircleSize={140} numCircles={6} className="opacity-70" />
       <div className="relative z-10 flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-indigo-500 text-3xl shadow-xl shadow-sky-500/30">🚘</div>
-      <h2 className="relative z-10 mt-8 text-xl font-semibold text-white">Finding the nearest car</h2>
+      <div className="relative z-10 mt-8 w-full max-w-[300px]"><RideSteps size="sm" /></div>
+      <h2 className="relative z-10 mt-6 text-xl font-semibold text-white">Finding the nearest car</h2>
       <p className="relative z-10 mt-1 text-sm text-slate-400">
         To {t.destination.name} · {usd(t.quote.fare)} fare locked
       </p>
-      <button onClick={() => dispatch({ type: "CANCEL" })} className="relative z-10 mt-10 rounded-full border border-white/15 px-5 py-2 text-sm text-slate-300">
+      <button onClick={() => dispatch({ type: "CANCEL" })} className={`${pill.ghost} relative z-10 mt-10 px-5 py-2 text-sm`}>
         Cancel request
       </button>
     </div>
@@ -81,6 +82,7 @@ export function EnRoute({ onChat }: { onChat: () => void }) {
     <div className="relative h-full">
       <TripMap bottom={360} />
       <Sheet>
+        <div className="mb-3"><RideSteps size="sm" /></div>
         <div className="flex items-center gap-4">
           <div className="relative size-20 shrink-0">
             <AnimatedCircularProgressBar value={progress} max={100} min={0} gaugePrimaryColor="#38bdf8" gaugeSecondaryColor="rgba(255,255,255,0.08)" className="size-20 text-transparent" />
@@ -90,7 +92,7 @@ export function EnRoute({ onChat }: { onChat: () => void }) {
             </div>
           </div>
           <div>
-            <div className="text-xs uppercase tracking-wider text-sky-300">Your car is on the way</div>
+            <Label>Your car is on the way</Label>
             <div className="text-2xl font-semibold text-white">Arrives in {minutes(etaMin(state))}</div>
             <div className="text-xs text-slate-400">Pickup at {t.pickup.name}</div>
           </div>
@@ -127,7 +129,8 @@ export function ArrivedPickup({ onChat }: { onChat: () => void }) {
     <div className="relative h-full">
       <TripMap bottom={400} />
       <Sheet>
-        <div className="text-xs uppercase tracking-wider text-emerald-300">Your car is here</div>
+        <div className="mb-3"><RideSteps size="sm" /></div>
+        <Label tone="emerald">Your car is here</Label>
         <div className="text-2xl font-semibold text-white">{t.riderAtCar ? "You're at the car" : "Walk to your car · ~40 m"}</div>
         <p className="mt-1 text-xs text-slate-400">Parked at {t.pickup.name}. Look for the {t.vehicle?.roofLight.name} roof light.</p>
         <div className="mt-4">{t.vehicle && <VehicleCard v={t.vehicle} />}</div>
@@ -135,15 +138,13 @@ export function ArrivedPickup({ onChat }: { onChat: () => void }) {
         <div className="mt-4">
           {!unlocked ? (
             unlockBlocked ? (
-              <button disabled className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-800 py-3.5 text-[15px] text-slate-400">
+              <button disabled className="flex w-full items-center justify-center gap-2 rounded-full bg-white/10 py-3.5 text-[15px] text-white/50">
                 <Lock className="h-4 w-4" /> {unlockBlocked}
               </button>
             ) : (
-              <PulsatingButton onClick={() => dispatch({ type: "UNLOCK" })} pulseColor="#38bdf8" className="w-full rounded-2xl bg-sky-500 py-3.5 text-[15px] font-semibold text-white">
-                <span className="flex items-center justify-center gap-2">
-                  <LockOpen className="h-4 w-4" /> Unlock doors
-                </span>
-              </PulsatingButton>
+              <button onClick={() => dispatch({ type: "UNLOCK" })} className={`${pill.primary} flex w-full items-center justify-center gap-2 py-3.5 text-[15px]`}>
+                <LockOpen className="h-4 w-4" /> Unlock doors
+              </button>
             )
           ) : (
             <PrimaryButton onClick={() => dispatch({ type: "BOARD" })} label="Get in">
@@ -178,11 +179,16 @@ export function Boarding() {
     <div className="relative h-full">
       <TripMap bottom={560} />
       <Sheet className="max-h-[78%] overflow-y-auto">
-        <div className="text-xs uppercase tracking-wider text-sky-300">Welcome to Auto-Drive · {t.vehicle?.id}</div>
-        <div className="text-xl font-semibold text-white">{ready ? "Everyone's buckled. Ready when you are" : "Please put on your seatbelts"}</div>
+        <div className="mb-3"><RideSteps size="sm" /></div>
+        <Label>Welcome aboard · {t.vehicle?.id}</Label>
+        <div className="text-xl font-semibold text-white">To {t.destination.name}</div>
         <p className="mt-0.5 text-xs text-slate-400">
           To {t.destination.name} · about {minutes(t.quote.minutes)} · {occupied} {occupied === 1 ? "rider" : "riders"} detected
         </p>
+        <div className={`mt-3 flex items-center gap-2 rounded-xl px-3 py-2 text-[12px] ${ready ? "bg-emerald-400/15 text-emerald-200" : "bg-amber-400/15 text-amber-200"}`}>
+          <SeatbeltIcon className="h-4 w-4 shrink-0" />
+          {ready ? "Everyone's buckled. Ready when you are." : `Waiting for ${waiting} seatbelt${waiting === 1 ? "" : "s"}.`}
+        </div>
         <div className="mt-3">
           <SeatMap />
         </div>
@@ -192,9 +198,9 @@ export function Boarding() {
           <AnnouncementsToggle />
         </div>
         <div className="mt-3">
-          <RainbowButton onClick={() => dispatch({ type: "START" })} disabled={!ready} aria-label="Start ride" className="h-12 w-full rounded-2xl text-[15px] font-semibold disabled:opacity-40">
+          <button onClick={() => dispatch({ type: "START" })} disabled={!ready} aria-label="Start ride" className={`${pill.primary} h-12 w-full text-[15px]`}>
             {ready ? "Start ride" : `Waiting for ${waiting} seatbelt${waiting === 1 ? "" : "s"}`}
-          </RainbowButton>
+          </button>
           <p className="mt-1.5 text-center text-[11px] text-slate-500">Doors close and lock automatically when the ride starts.</p>
         </div>
       </Sheet>
@@ -205,8 +211,6 @@ export function Boarding() {
 export function InTrip({ onChat, onEmergency }: { onChat: () => void; onEmergency: () => void }) {
   const { state } = useRide();
   const t = state.trip!;
-  const total = t.tripRoute?.lengthM ?? 1;
-  const progress = Math.min(100, (t.travelledM / total) * 100);
   const pulling = state.phase === "pulling_over";
   const arriving = !pulling && remainingM(state) < ARRIVING_WITHIN_M;
   return (
@@ -214,15 +218,16 @@ export function InTrip({ onChat, onEmergency }: { onChat: () => void; onEmergenc
       <TripMap bottom={430} />
       {!pulling && <NavBanner arriving={arriving} />}
       <Sheet className="max-h-[62%] overflow-y-auto">
+        <div className="mb-3"><RideSteps size="sm" /></div>
         {pulling ? (
-          <div className="rounded-2xl border border-amber-400/40 bg-amber-500/10 p-3 text-amber-100">
+          <div className="rounded-xl bg-amber-400/15 p-3 text-amber-100">
             <div className="text-sm font-semibold">Pulling over safely…</div>
             <div className="text-xs text-amber-200/80">Slowing to the next safe spot · {Math.round(t.speedMps * 2.237)} mph</div>
           </div>
         ) : (
           <div className="flex items-end justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-xs uppercase tracking-wider text-sky-300">{arriving ? "Arriving" : "On the way to"}</div>
+              <Label>{arriving ? "Arriving" : "On the way"}</Label>
               <div className="truncate text-xl font-semibold text-white">{t.destination.name}</div>
             </div>
             <div className="shrink-0 text-right">
@@ -231,9 +236,14 @@ export function InTrip({ onChat, onEmergency }: { onChat: () => void; onEmergenc
             </div>
           </div>
         )}
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
-          <div className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-[width] duration-1000" style={{ width: `${progress}%` }} />
+        <div className="mt-3">
+          <ProgressBar value={tripProgress(t)} tone={pulling ? "amber" : "sky"} />
         </div>
+        {t.detour && (
+          <div className="mt-3">
+            <DetourNotice />
+          </div>
+        )}
         <div className="mt-3 space-y-2">
           <MusicCard vehicleId={t.vehicle?.id} inCar />
           <ClimateCard compact />
@@ -259,7 +269,8 @@ export function StoppedSafe({ onChat }: { onChat: () => void }) {
     <div className="relative h-full">
       <TripMap bottom={470} />
       <Sheet>
-        <div className="text-xs uppercase tracking-wider text-emerald-300">Car stopped safely</div>
+        <div className="mb-3"><RideSteps size="sm" /></div>
+        <Label tone="amber">Stopped safely</Label>
         <div className="text-xl font-semibold text-white">Parked at the curb</div>
         <p className="mt-1 text-xs text-slate-400">Support has been notified. Continue, or end the trip here and pay only for the distance travelled.</p>
         <div className="mt-3">
@@ -267,7 +278,7 @@ export function StoppedSafe({ onChat }: { onChat: () => void }) {
         </div>
         <div className="mt-3 space-y-2">
           <PrimaryButton onClick={() => dispatch({ type: "RESUME" })}>Continue to {t.destination.name}</PrimaryButton>
-          <button onClick={() => dispatch({ type: "END_TRIP" })} className="w-full rounded-2xl border border-white/15 py-3 text-[15px] font-medium text-white">
+          <button onClick={() => dispatch({ type: "END_TRIP" })} className={`${pill.light} w-full py-3 text-[15px]`}>
             End trip here
           </button>
           <button onClick={onChat} className="w-full py-1.5 text-sm text-sky-300">
@@ -287,14 +298,17 @@ export function ArrivedDestination() {
       <TripMap bottom={430} />
       <Confetti className="pointer-events-none absolute inset-0 z-[550] size-full" options={{ particleCount: 90, spread: 70, origin: { y: 0.45 } }} />
       <Sheet>
-        <div className="text-xs uppercase tracking-wider text-emerald-300">You&apos;ve arrived</div>
+        <div className="mb-3"><RideSteps size="sm" /></div>
+        <Label tone="emerald">You&apos;ve arrived</Label>
         <div className="text-2xl font-semibold text-white">{t.destination.name}</div>
         <p className="mt-1 text-xs text-slate-400">Parked at the curb. Check for your belongings before you get out.</p>
         <div className="mt-3">
           <ExitGuide />
         </div>
         <div className="mt-4">
-          <PrimaryButton onClick={() => dispatch({ type: "END_TRIP" })}>End trip · {usd(t.quote.fare)}</PrimaryButton>
+          <button onClick={() => dispatch({ type: "END_TRIP" })} className={`${pill.light} w-full py-3.5 text-[15px]`}>
+            End trip · {usd(t.quote.fare)}
+          </button>
         </div>
       </Sheet>
     </div>

@@ -15,6 +15,7 @@ import { useCabin } from "@/rider-app/components/Cabin";
 import { ProfileProvider } from "@/rider-app/ProfileProvider";
 import { RideProvider, useRide } from "@/rider-app/RideProvider";
 import { Volume2 } from "lucide-react";
+import { ActivityLog, SyncStatus } from "@/rides/ui";
 
 export default function RidePage() {
   return (
@@ -85,15 +86,30 @@ function About() {
       <h1 className="text-2xl font-semibold text-white">The customer side of Fleet Ops Copilot</h1>
       <p>Request a car from the same simulated fleet the ops console monitors, watch it arrive, unlock it, ride, and pay. Support chat and voice know your live trip.</p>
       <ul className="space-y-1.5">
-        <li>• Safety rules live in one tested state machine: doors never unlock while moving; start needs a fastened seatbelt; emergency stop pulls over gradually.</li>
+        <li>• Safety rules live in one tested state machine on the server: doors never unlock while moving; start needs a fastened seatbelt; emergency stop pulls over gradually.</li>
+        <li>• In sync with the in-car screens: start, buckle up or end the trip on either, and both update. Every step is logged with where it came from.</li>
+        <li>• Trips to Oracle Park run into a protest march on 5th St: the car reroutes, and the fare stays as quoted.</li>
         <li>• Time runs 10× faster so a demo ride takes about a minute.</li>
         <li>• Remembers you across rides on this device: cabin temperature, Spotify playlist and position, ratings.</li>
         <li>• Spoken announcements (pre-recorded with Gemini TTS) with on-screen captions.</li>
         <li>• Vehicles, payment and car audio are simulated. Nothing you enter leaves your browser except chat messages.</li>
       </ul>
+      <SyncPanel />
       <p className="text-xs text-slate-500">
         Ops console: <Link href="/" className="text-sky-300 hover:underline">fleet overview</Link> · Inside the car: <Link href="/cabin" className="text-sky-300 hover:underline">in-car screens</Link>
       </p>
+    </div>
+  );
+}
+
+function SyncPanel() {
+  const { sync } = useRide();
+  return (
+    <div className="space-y-3">
+      <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-3">
+        <SyncStatus sync={sync} here="app" />
+      </div>
+      <ActivityLog sync={sync} />
     </div>
   );
 }
