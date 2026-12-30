@@ -37,6 +37,17 @@ Two passenger displays inside the robotaxi at [`/cabin`](https://fleet-ops-copil
 - **Infotainment:** home widgets over a big clock, navigation map with turn-by-turn and arrival time, music, cabin controls (seats, climate, doors), and Help and Pull over on the dock in every view.
 - **Voice assistant** ([`/api/cabin-assistant`](web/src/app/api/cabin-assistant/route.ts), Gemini): a waveform along the bottom that stays nearly flat when idle, follows your voice while listening, and moves while it replies. Requests turn into structured actions, and **each task becomes its own live widget**: a coffee order (received, then preparing, then ready by your arrival time), a table booking, sharing your ETA. It can also change the temperature and the music. Voice can't drive: "pull over" only opens the emergency sheet. If the model is unavailable, a keyword fallback keeps typed commands working. Partners (Corner Café, Harbor Table) are fictional and every order is simulated.
 
+## Depot operations
+
+[`/depot`](https://fleet-ops-copilot.vercel.app/depot): the site manager's view of one depot during the evening shift. Everything is simulated by one deterministic, unit-tested model ([`web/src/depot/sim.ts`](web/src/depot/sim.ts), [`ops.ts`](web/src/depot/ops.ts)), so the tiles, charts, task table and camera feeds always agree.
+
+- **Needs human attention:** one ranked list (critical, high, medium) with the fix one click away. It covers a person in the AV travel lane (seen by camera, autonomous moves paused until someone confirms the lane is clear), a car stuck on a faulted charger, an offline charger (remote reboot), cars waiting too long for a stall, tasks past their SLA (assign the free tech), the site at its grid limit, peak pricing (cap charging at 80% until 9 PM), and lost items or spills flagged by the cabin camera.
+- **Chargers and power:** 14 DC chargers with health (OK, derated, faulted, offline), live kW, state of charge, connector temperature and 7-day uptime. Power is shared under a 1.2 MW site limit, and charging tapers above 80%. Hourly kWh for today sits over time-of-use rate bands (illustrative rates), with energy cost.
+- **Cars and tasks:** every car in the depot with where it is (charger, repair lift, queue, ready lane), its tasks (charge, sensor clean, interior clean, wash, inspection, repair), who is doing each one, what's late, and when it will be ready. Free staff pick up the most urgent task they're qualified for; turn auto-assign off to dispatch by hand.
+- **Expected arrivals:** a 3-hour profile of cars coming back, split by what they're doing now (on a trip, waiting for a ride, heading back). A queue forecast marks the windows where arriving cars would wait more than 10 minutes for a charger.
+- **People and cameras:** on-duty site manager and technicians with their current job or break; simulated feeds of the charging bay, repair bay, entrance and exit, drawn from the same state.
+- 11 unit tests cover determinism, the site power cap, cars conserved between depot and road, the charger taper, repairs, reboots, role checks and arrival counts. Click test: `.shots/tools/depot_test.mjs <base> <width>`.
+
 ## Rider support copilot
 
 A chat assistant for riders of **Copilot Rides**, a fictional robotaxi service (portal page `/rider`). It answers only from a 78-article knowledge base plus the rider's live trip context, cites the articles it used, and picks an escalation level: answered, hand off to an agent, or emergency.

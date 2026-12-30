@@ -8,6 +8,7 @@ import { useFleet } from "./FleetProvider";
 const NAV = [
   { href: "/", label: "Overview", icon: "◎" },
   { href: "/vehicles", label: "Vehicles", icon: "▤" },
+  { href: "/depot", label: "Depot operations", icon: "⌂" },
   { href: "/incidents", label: "Incident triage", icon: "△" },
   { href: "/rider", label: "Rider support", icon: "◌" },
   { href: "/cabin", label: "In-car screens", icon: "▭" },
