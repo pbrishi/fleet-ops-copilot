@@ -1,19 +1,25 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 import { Badge, Card, PageHeader, Reveal, Stat } from "@/components/dashboard";
+import { AccessView } from "@/depot/AccessView";
+import { AuditView } from "@/depot/AuditView";
 import { CAMERAS, CameraFeed } from "@/depot/CameraFeed";
 import { ArrivalChart, EnergyChart } from "@/depot/charts";
-import { act, arrivalProfile, attention, carRows, estimateRemaining, kpis, projectedReturn, staffRows, type Alert, type DepotAction } from "@/depot/ops";
-import { busyTask, carOn, clockLabel, createDepot, ROLE_LABEL, step, TASK_META, touRate, type Charger, type Depot, type DepotCar, type Task } from "@/depot/sim";
-import { DEPOTS } from "@/lib/fleet";
+import { arrivalProfile, attention, carRows, check, estimateRemaining, kpis, projectedReturn, staffRows, type Alert, type DepotAction } from "@/depot/ops";
+import { resolveViewer, ROLE_NAMES } from "@/depot/perms";
+import { carOn, clockLabel, TASK_META, touRate, type Charger, type Depot, type DepotCar, type Task } from "@/depot/sim";
+import { DEFAULT_SITE, SITES, STATES, siteById } from "@/depot/sites";
+import { ActButton, btn, DepotProvider, PersonaPicker, useDepot, WhoAmI } from "@/depot/ui";
+import { usePersona, useSharedDepot } from "@/depot/useShared";
 
-const SEEDS = [7, 11, 23];
 const SPEEDS = [
-  { label: "Pause", dt: 0 },
-  { label: "1×", dt: 1 / 60 },
-  { label: "30×", dt: 0.5 },
-  { label: "120×", dt: 2 },
+  { label: "Pause", scale: 0 },
+  { label: "1×", scale: 1 },
+  { label: "30×", scale: 30 },
+  { label: "120×", scale: 120 },
 ];
 
 const SEV = {
@@ -29,68 +35,143 @@ const HEALTH = {
   offline: { label: "Offline", cls: "text-rose-300", ring: "border-rose-500/60" },
 } as const;
 
-const btn = "rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1 text-xs text-slate-200 transition hover:border-white/25 hover:bg-white/[0.08] disabled:opacity-40";
-const btnPrimary = "rounded-md bg-sky-500 px-2.5 py-1 text-xs font-medium text-slate-950 transition hover:bg-sky-400";
-
 export default function DepotPage() {
-  const [depotIdx, setDepotIdx] = useState(0);
-  const [depot, setDepot] = useState<Depot>(() => createDepot(DEPOTS[0].name, SEEDS[0]));
-  const [speed, setSpeed] = useState(2);
-  const [selected, setSelected] = useState<string | null>(null);
+  return (
+    <Suspense fallback={<p className="text-sm text-slate-400">Loading depot…</p>}>
+      <DepotConsole />
+    </Suspense>
+  );
+}
 
-  useEffect(() => {
-    const dt = SPEEDS[speed].dt;
-    if (!dt) return;
-    const id = setInterval(() => setDepot((d) => step(d, dt)), 1000);
-    return () => clearInterval(id);
-  }, [speed]);
+type Tab = "ops" | "audit" | "access";
 
-  const dispatch = (a: DepotAction) => setDepot((d) => act(d, a));
-  const switchDepot = (i: number) => {
-    setDepotIdx(i);
-    setSelected(null);
-    setDepot(createDepot(DEPOTS[i].name, SEEDS[i]));
+function DepotConsole() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const siteId = siteById(params.get("site") ?? "")?.id ?? DEFAULT_SITE;
+  const { persona, setPersona } = usePersona({ kind: "staff", depotId: DEFAULT_SITE, staffId: "site_manager-0" });
+  const shared = useSharedDepot(siteId);
+  const { state, site } = shared;
+  const viewer = resolveViewer(state, siteId, persona);
+  const [tab, setTab] = useState<Tab>("ops");
+  const run = (a: DepotAction) => void shared.dispatch(a, persona, viewer.actor);
+
+  const switchSite = (id: string) => {
+    router.replace(`${pathname}?site=${id}`);
+    // Crew follow the depot switch in the same depot role, so the demo stays usable.
+    if (persona.kind === "staff") setPersona({ kind: "staff", depotId: id, staffId: persona.staffId });
   };
+  const showAccess = viewer.caps.has("access.manage");
+  const activeTab = tab === "access" && !showAccess ? "ops" : tab;
+  const tabs: [Tab, string][] = [["ops", "Operations"], ["audit", "Audit history"], ...(showAccess ? ([["access", "Access"]] as [Tab, string][]) : [])];
 
+  return (
+    <DepotProvider value={{ state, viewer, run }}>
+      {viewer.remote && (
+        <nav className="mb-3 text-xs text-slate-400" aria-label="Breadcrumb">
+          <Link href="/operations" className="hover:text-slate-200">
+            Remote operations
+          </Link>
+          {" › "}
+          <Link href={`/operations?state=${site.state}`} className="hover:text-slate-200">
+            {STATES[site.state]}
+          </Link>
+          {" › "}
+          <Link href={`/operations?state=${site.state}&city=${encodeURIComponent(site.city)}`} className="hover:text-slate-200">
+            {site.city}
+          </Link>
+          {" › "}
+          <span className="text-slate-200">{site.name}</span>
+        </nav>
+      )}
+      <PageHeader
+        eyebrow={`Depot operations · ${site.city}, ${site.state} · simulated`}
+        title={site.name}
+        subtitle="Charging, cleaning and repair for the cars based here, what's coming back from the road, and what needs a person now. The shift is shared: every device replays the same log, so actions and history agree everywhere."
+      >
+        <div className="flex flex-col items-end gap-2">
+          <PersonaPicker persona={persona} onChange={setPersona} siteId={siteId} />
+          <WhoAmI viewer={viewer} />
+        </div>
+      </PageHeader>
+
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <label className="sr-only" htmlFor="depot-select">
+          Depot
+        </label>
+        <select id="depot-select" value={siteId} onChange={(e) => switchSite(e.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100">
+          {Object.keys(STATES).map((st) => (
+            <optgroup key={st} label={STATES[st]}>
+              {SITES.filter((s) => s.state === st).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.city} · {s.name}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.03] p-0.5" role="group" aria-label="Simulation speed">
+          {SPEEDS.map((s) => {
+            const why = check(state, { type: "SET_SPEED", scale: s.scale }, viewer.actor);
+            const on = shared.scale === s.scale;
+            return (
+              <button
+                key={s.label}
+                onClick={() => run({ type: "SET_SPEED", scale: s.scale })}
+                disabled={!!why || on}
+                title={why ?? undefined}
+                aria-pressed={on}
+                className={`rounded-md px-2.5 py-1 text-xs ${on ? "bg-sky-500/20 text-sky-200" : "text-slate-400 enabled:hover:text-slate-200"} disabled:cursor-not-allowed`}
+              >
+                {s.label}
+              </button>
+            );
+          })}
+        </div>
+        <span className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 font-mono text-sm tabular-nums text-slate-100" aria-label="Depot clock" suppressHydrationWarning>
+          {clockLabel(state.clock)}
+        </span>
+        <span className={`text-xs ${shared.status === "live" ? "text-emerald-300" : shared.status === "offline" ? "text-rose-300" : "text-slate-400"}`} aria-label="Sync status">
+          {shared.status === "live" ? `● Shared shift · ${shared.store === "redis" ? "saved on server" : "server memory"}` : shared.status === "offline" ? "● Offline" : "● Connecting…"}
+        </span>
+        <div className="ml-auto flex rounded-lg border border-white/10 p-0.5" role="tablist" aria-label="Depot views">
+          {tabs.map(([id, label]) => (
+            <button key={id} role="tab" aria-selected={activeTab === id} onClick={() => setTab(id)} className={`rounded-md px-3 py-1.5 text-sm ${activeTab === id ? "bg-sky-500/20 text-sky-100" : "text-slate-400 hover:text-slate-200"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {shared.error && (
+        <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
+          <span>🔒 {shared.error}</span>
+          <button className={btn} onClick={shared.clearError}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {activeTab === "ops" && <Operations />}
+      {activeTab === "audit" && <AuditView site={site} doc={shared.doc} live={state} />}
+      {activeTab === "access" && <AccessView />}
+    </DepotProvider>
+  );
+}
+
+function Operations() {
+  const { state: depot } = useDepot();
+  const [selected, setSelected] = useState<string | null>(null);
   const k = kpis(depot);
-  const alerts = useMemo(() => attention(depot), [depot]);
-  const profile = useMemo(() => arrivalProfile(depot), [depot]);
+  const alerts = attention(depot);
+  const profile = arrivalProfile(depot);
   const hour = Math.floor(depot.clock / 60) % 24;
   const safetyLive = depot.safety.some((s) => !s.clearedAt);
   const loadPct = Math.round((k.loadKw / k.capKw) * 100);
 
   return (
     <>
-      <PageHeader
-        eyebrow="Depot operations · simulated"
-        title={depot.name}
-        subtitle="Charging, cleaning and repair for the cars based here, what's coming back from the road, and what needs a person now. Every number comes from one simulation, so the tiles, charts and cameras always agree."
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="sr-only" htmlFor="depot-select">
-            Depot
-          </label>
-          <select id="depot-select" value={depotIdx} onChange={(e) => switchDepot(Number(e.target.value))} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100">
-            {DEPOTS.map((d, i) => (
-              <option key={d.name} value={i}>
-                {d.name}
-              </option>
-            ))}
-          </select>
-          <div className="flex items-center rounded-lg border border-white/10 bg-white/[0.03] p-0.5" role="group" aria-label="Simulation speed">
-            {SPEEDS.map((s, i) => (
-              <button key={s.label} onClick={() => setSpeed(i)} aria-pressed={speed === i} className={`rounded-md px-2.5 py-1 text-xs ${speed === i ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"}`}>
-                {s.label}
-              </button>
-            ))}
-          </div>
-          <span className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 font-mono text-sm tabular-nums text-slate-100" aria-label="Depot clock" suppressHydrationWarning>
-            {clockLabel(depot.clock)}
-          </span>
-        </div>
-      </PageHeader>
-
-      {/* KPIs */}
       <Reveal className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
         <Stat label="Cars in depot" value={String(k.inDepot)} sub={`${k.queued} waiting for a charger`} />
         <Stat label="Ready to dispatch" value={String(k.ready)} sub={`Avg turnaround ${k.avgTurnaround} min`} tone="text-emerald-300" accent="from-emerald-400/70 to-emerald-400/0" />
@@ -101,33 +182,26 @@ export default function DepotPage() {
         <Stat label="On the road" value={String(k.onRoad)} sub={`${profile.buckets.reduce((s, b) => s + b.in_trip + b.waiting + b.returning, 0)} back within 3 h`} />
       </Reveal>
 
-      {/* Attention + staff */}
       <Reveal delay={0.05} className="mb-4 grid gap-4 xl:grid-cols-3">
         <Card
           title={`Needs human attention (${alerts.length})`}
           className="xl:col-span-2"
           beam={alerts.some((a) => a.severity === "critical") ? { from: "#f87171", to: "#fb923c" } : undefined}
-          action={
-            <label className="flex items-center gap-2 text-xs text-slate-300">
-              <input type="checkbox" className="accent-sky-400" checked={depot.autoAssign} onChange={(e) => dispatch({ type: "AUTO_ASSIGN", on: e.target.checked })} />
-              Auto-assign tasks to free staff
-            </label>
-          }
+          action={<AutoAssignToggle />}
         >
           {alerts.length === 0 ? (
             <p className="py-6 text-center text-sm text-slate-400">✓ Nothing needs a person right now.</p>
           ) : (
-            <ul className="max-h-[420px] space-y-2 overflow-y-auto pr-1" aria-label="Alerts">
+            <ul className="max-h-[460px] space-y-2 overflow-y-auto pr-1" aria-label="Alerts">
               {alerts.map((a) => (
-                <AlertRow key={a.id} alert={a} dispatch={dispatch} />
+                <AlertRow key={a.id} alert={a} />
               ))}
             </ul>
           )}
         </Card>
-        <StaffCard depot={depot} />
+        <StaffCard />
       </Reveal>
 
-      {/* Chargers */}
       <Reveal delay={0.1} className="mb-4 grid gap-4 xl:grid-cols-3">
         <Card title="Chargers" className="xl:col-span-2" action={<span className="text-xs text-slate-400">Click a charger for details</span>}>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-7">
@@ -137,10 +211,9 @@ export default function DepotPage() {
           </div>
           <LoadMeter loadKw={k.loadKw} capKw={k.capKw} peakKw={depot.peakKw} />
         </Card>
-        <ChargerDetail depot={depot} id={selected} dispatch={dispatch} onClose={() => setSelected(null)} />
+        <ChargerDetail id={selected} onClose={() => setSelected(null)} />
       </Reveal>
 
-      {/* Energy + arrivals */}
       <Reveal delay={0.15} className="mb-4 grid gap-4 xl:grid-cols-2">
         <Card title="Electricity use today" action={<span className="text-xs text-slate-400">Now: ${touRate(hour).toFixed(2)}/kWh</span>}>
           <EnergyChart hourlyKwh={depot.hourlyKwh} nowHour={hour} />
@@ -152,12 +225,10 @@ export default function DepotPage() {
         </Card>
       </Reveal>
 
-      {/* Cars & tasks */}
       <Reveal delay={0.2} className="mb-4">
-        <CarsCard depot={depot} dispatch={dispatch} />
+        <CarsCard />
       </Reveal>
 
-      {/* Inbound + cameras */}
       <Reveal delay={0.25} className="mb-4 grid gap-4 xl:grid-cols-3">
         <InboundCard depot={depot} />
         <Card title="Cameras" className="xl:col-span-2">
@@ -170,7 +241,7 @@ export default function DepotPage() {
       </Reveal>
 
       <Reveal delay={0.3} className="mb-4">
-        <Card title="Activity log">
+        <Card title="Activity log" action={<span className="text-xs text-slate-400">Full history in the Audit history tab</span>}>
           <ol className="max-h-64 space-y-1 overflow-y-auto font-mono text-xs" aria-label="Activity log">
             {[...depot.events].reverse().map((e, i) => (
               <li key={`${e.at}-${i}`} className="flex gap-3 text-slate-300">
@@ -185,7 +256,20 @@ export default function DepotPage() {
   );
 }
 
-function AlertRow({ alert: a, dispatch }: { alert: Alert; dispatch: (a: DepotAction) => void }) {
+function AutoAssignToggle() {
+  const { state, viewer, run } = useDepot();
+  const action = { type: "AUTO_ASSIGN" as const, on: !state.autoAssign };
+  const why = check(state, action, viewer.actor);
+  return (
+    <label className={`flex items-center gap-2 text-xs text-slate-300 ${why ? "cursor-not-allowed opacity-70" : ""}`} title={why ?? undefined}>
+      <input type="checkbox" className="accent-sky-400" checked={state.autoAssign} disabled={!!why} onChange={() => run(action)} />
+      {why && <span aria-hidden>🔒</span>}
+      Auto-assign tasks to free staff
+    </label>
+  );
+}
+
+function AlertRow({ alert: a }: { alert: Alert }) {
   const sev = SEV[a.severity];
   return (
     <li className="rounded-lg border border-white/5 bg-white/[0.02] p-3">
@@ -203,34 +287,111 @@ function AlertRow({ alert: a, dispatch }: { alert: Alert; dispatch: (a: DepotAct
         </div>
         <div className="flex flex-wrap gap-1.5">
           {a.actions.map((x, i) => (
-            <button key={x.label} className={i === 0 ? btnPrimary : btn} onClick={() => dispatch(x.action)}>
+            <ActButton key={x.label} action={x.action} primary={i === 0}>
               {x.label}
-            </button>
+            </ActButton>
           ))}
         </div>
       </div>
+      {a.workOrder && <WorkOrder task={a.workOrder} />}
     </li>
   );
 }
 
-function StaffCard({ depot }: { depot: Depot }) {
-  const rows = staffRows(depot);
-  const mgr = rows.find((r) => r.staff.role === "site_manager")!;
+// Requested → In progress → Done, with who and when. Moved on by the system or an authorized tech.
+function WorkOrder({ task }: { task: Task }) {
+  const { state } = useDepot();
+  const who = task.assignee ? state.staff.find((s) => s.id === task.assignee)?.name : undefined;
+  const steps = [
+    { label: "Requested", on: true, detail: `${clockLabel(task.createdAt)}${task.requestedBy ? ` · ${task.requestedBy}` : ""}` },
+    { label: "In progress", on: task.status !== "pending", detail: task.status === "pending" ? "Waiting for a charging tech" : `${who ?? "Tech"} · since ${clockLabel(task.startedAt ?? 0)}` },
+    { label: "Done", on: task.status === "done", detail: task.status === "done" ? clockLabel(task.doneAt ?? 0) : task.status === "active" ? `est. ${clockLabel((task.startedAt ?? 0) + TASK_META[task.kind].minutes)}` : "" },
+  ];
+  return (
+    <div className="mt-3 rounded-md border border-white/5 bg-slate-950/40 p-2.5">
+      <div className="mb-2 text-xs font-medium text-slate-300">Repair work order {task.id}</div>
+      <ol className="flex flex-wrap items-start gap-x-2 gap-y-2 text-xs" aria-label={`Work order ${task.id} status`}>
+        {steps.map((s, i) => (
+          <li key={s.label} className="flex items-start gap-2">
+            {i > 0 && <span className={`mt-1.5 h-px w-6 ${s.on ? "bg-sky-400" : "bg-slate-700"}`} aria-hidden />}
+            <span className={`mt-0.5 flex h-4 w-4 items-center justify-center rounded-full text-[10px] ${s.on ? "bg-sky-500 text-slate-950" : "border border-slate-600 text-slate-500"}`} aria-hidden>
+              {s.on ? "✓" : i + 1}
+            </span>
+            <span>
+              <span className={s.on ? "text-slate-100" : "text-slate-500"}>
+                {s.label}
+                <span className="sr-only">{s.on ? " (reached)" : " (not yet)"}</span>
+              </span>
+              {s.detail && <span className="block text-slate-500">{s.detail}</span>}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {task.status === "pending" && (
+          <>
+            <ActButton action={{ type: "START_TASK", taskId: task.id }} primary>
+              I&apos;m on it
+            </ActButton>
+            <AssignSelect task={task} />
+          </>
+        )}
+        {task.status === "active" && <ActButton action={{ type: "COMPLETE_TASK", taskId: task.id }}>Mark done</ActButton>}
+        <span className="text-[11px] text-slate-500">Closes on its own when the charger passes its self-test.</span>
+      </div>
+    </div>
+  );
+}
+
+function AssignSelect({ task }: { task: Task }) {
+  const { state, viewer, run } = useDepot();
+  if (!viewer.caps.has("tasks.dispatch")) return null;
+  const options = state.staff.filter((s) => !check(state, { type: "ASSIGN", taskId: task.id, staffId: s.id }, viewer.actor));
+  if (!options.length) return <span className="text-[11px] text-slate-500">No qualified tech free</span>;
+  return (
+    <select
+      aria-label={`Assign ${TASK_META[task.kind].label} on ${task.carId ?? task.chargerId}`}
+      className="rounded bg-slate-900 px-1 py-0.5 text-[11px] text-slate-200"
+      value=""
+      onChange={(e) => e.target.value && run({ type: "ASSIGN", taskId: task.id, staffId: e.target.value })}
+    >
+      <option value="">Assign…</option>
+      {options.map((s) => (
+        <option key={s.id} value={s.id}>
+          {s.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function StaffCard() {
+  const { state, viewer } = useDepot();
+  const rows = staffRows(state);
+  const mgr = rows.find((r) => r.staff.roles.includes("site_manager"));
   return (
     <Card title="On duty">
-      <div className="mb-3 rounded-lg border border-sky-500/20 bg-sky-500/[0.06] p-3">
-        <div className="text-xs text-sky-300">Site manager</div>
-        <div className="text-sm font-medium text-slate-100">{mgr.staff.name}</div>
-        <div className="text-xs text-slate-400">{mgr.staff.shift}</div>
-      </div>
+      {mgr && (
+        <div className="mb-3 rounded-lg border border-sky-500/20 bg-sky-500/[0.06] p-3">
+          <div className="text-xs text-sky-300">Depot manager</div>
+          <div className="text-sm font-medium text-slate-100">
+            {mgr.staff.name}
+            {viewer.actor?.id === mgr.staff.id && <span className="ml-2 text-xs font-normal text-sky-300">you</span>}
+          </div>
+          <div className="text-xs text-slate-400">{mgr.staff.shift}</div>
+        </div>
+      )}
       <ul className="space-y-2">
         {rows
-          .filter((r) => r.staff.role !== "site_manager")
+          .filter((r) => r !== mgr)
           .map(({ staff, task, onBreak }) => (
-            <li key={staff.id} className="flex items-start justify-between gap-2 text-sm">
+            <li key={staff.id} className={`flex items-start justify-between gap-2 rounded-md text-sm ${viewer.actor?.id === staff.id ? "bg-sky-500/[0.06] p-1.5 ring-1 ring-sky-500/30" : ""}`}>
               <div>
-                <div className="text-slate-100">{staff.name}</div>
-                <div className="text-xs text-slate-500">{ROLE_LABEL[staff.role]}</div>
+                <div className="text-slate-100">
+                  {staff.name}
+                  {viewer.actor?.id === staff.id && <span className="ml-2 text-xs text-sky-300">you</span>}
+                </div>
+                <div className="text-xs text-slate-500">{staff.roles.map((r) => ROLE_NAMES[r]).join(" · ")}</div>
               </div>
               <div className="text-right text-xs">
                 {onBreak ? (
@@ -302,7 +463,8 @@ function LoadMeter({ loadKw, capKw, peakKw }: { loadKw: number; capKw: number; p
   );
 }
 
-function ChargerDetail({ depot, id, dispatch, onClose }: { depot: Depot; id: string | null; dispatch: (a: DepotAction) => void; onClose: () => void }) {
+function ChargerDetail({ id, onClose }: { id: string | null; onClose: () => void }) {
+  const { state: depot } = useDepot();
   const c = depot.chargers.find((x) => x.id === id);
   if (!c) {
     const down = depot.chargers.filter((x) => x.health !== "ok");
@@ -323,8 +485,8 @@ function ChargerDetail({ depot, id, dispatch, onClose }: { depot: Depot; id: str
     );
   }
   const car = carOn(depot, c.id);
-  const repair = depot.tasks.find((t) => t.chargerId === c.id && t.status !== "done");
-  const tech = repair?.assignee ? depot.staff.find((s) => s.id === repair.assignee) : undefined;
+  const wo = depot.tasks.find((t) => t.chargerId === c.id && t.status !== "done");
+  const eta = car ? estimateRemaining(depot, car) : 0;
   const rows: [string, string][] = [
     ["Health", HEALTH[c.health].label],
     ["Rated power", `${c.ratedKw} kW`],
@@ -333,7 +495,14 @@ function ChargerDetail({ depot, id, dispatch, onClose }: { depot: Depot; id: str
     ["Uptime (7 days)", `${c.uptimePct}%`],
   ];
   return (
-    <Card title={`Charger ${c.id}`} action={<button className={btn} onClick={onClose} aria-label="Close charger details">✕</button>}>
+    <Card
+      title={`Charger ${c.id}`}
+      action={
+        <button className={btn} onClick={onClose} aria-label="Close charger details">
+          ✕
+        </button>
+      }
+    >
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm">
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
@@ -351,27 +520,21 @@ function ChargerDetail({ depot, id, dispatch, onClose }: { depot: Depot; id: str
               {Math.round(car.soc)}% → {car.targetSoc}%
             </span>
           </div>
-          <div className="text-xs text-slate-400">Ready in ~{Math.round(estimateRemaining(depot, car))} min</div>
+          <div className="text-xs text-slate-400">{Number.isFinite(eta) ? `Ready in ~${Math.round(eta)} min` : "Blocked: this charger can't deliver power"}</div>
         </div>
       )}
-      {repair && <p className="mt-3 text-xs text-sky-200">Charger repair {repair.status === "active" ? `in progress with ${tech?.name}` : "waiting for a charging tech"}</p>}
-      <div className="mt-3 flex flex-wrap gap-1.5">
-        {c.health === "offline" && (
-          <button className={btnPrimary} onClick={() => dispatch({ type: "REBOOT_CHARGER", chargerId: c.id })}>
-            Remote reboot
-          </button>
-        )}
-        {c.health !== "ok" && !repair && (
-          <button className={c.health === "offline" ? btn : btnPrimary} onClick={() => dispatch({ type: "DISPATCH_CHARGER_TECH", chargerId: c.id })}>
-            Dispatch charging tech
-          </button>
-        )}
-        {car && c.health !== "ok" && c.health !== "derated" && (
-          <button className={btn} onClick={() => dispatch({ type: "UNPLUG_TO_QUEUE", carId: car.id })}>
-            Move {car.id} to queue
-          </button>
-        )}
-      </div>
+      {c.health !== "ok" && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {c.health === "offline" && (
+            <ActButton action={{ type: "REBOOT_CHARGER", chargerId: c.id }} primary>
+              Remote reboot
+            </ActButton>
+          )}
+          {!wo && <ActButton action={{ type: "OPEN_WORK_ORDER", chargerId: c.id }}>Open repair work order</ActButton>}
+          {car && c.health !== "derated" && <ActButton action={{ type: "UNPLUG_TO_QUEUE", carId: car.id }}>Move {car.id} to queue</ActButton>}
+        </div>
+      )}
+      {wo && <WorkOrder task={wo} />}
     </Card>
   );
 }
@@ -379,45 +542,40 @@ function ChargerDetail({ depot, id, dispatch, onClose }: { depot: Depot; id: str
 const SPOT_LABEL = (car: DepotCar) =>
   car.spot.kind === "charger" ? `Charger ${car.spot.id}` : car.spot.kind === "repair" ? `Repair ${car.spot.id}` : car.spot.kind === "queue" ? "Waiting for charger" : car.readyAt !== undefined ? "Ready lane" : car.fault ? "Waiting for repair bay" : "Parking";
 
-function TaskChip({ t, depot, dispatch }: { t: Task; depot: Depot; dispatch: (a: DepotAction) => void }) {
+function TaskChip({ t }: { t: Task }) {
+  const { state: depot, viewer, run } = useDepot();
   const meta = TASK_META[t.kind];
   const overdue = t.status !== "done" && t.kind !== "charge" && t.dueAt < depot.clock;
   const who = t.assignee ? depot.staff.find((s) => s.id === t.assignee)?.name.split(" ")[0] : undefined;
-  const free = t.status === "pending" && meta.role ? depot.staff.filter((s) => s.role === meta.role && !busyTask(depot, s.id)) : [];
   const icon = t.status === "done" ? "✓" : t.status === "active" ? "◐" : "○";
   const cls = t.status === "done" ? "border-emerald-500/30 text-emerald-200" : t.status === "active" ? "border-sky-500/40 text-sky-200" : overdue ? "border-orange-500/50 text-orange-200" : "border-white/10 text-slate-300";
+  const canStart = t.status === "pending" && !!meta.role && !check(depot, { type: "START_TASK", taskId: t.id }, viewer.actor);
+  const canDone = t.status === "active" && t.kind !== "charge" && !check(depot, { type: "COMPLETE_TASK", taskId: t.id }, viewer.actor);
+  const mine = !!t.assignee && t.assignee === viewer.actor?.id;
   return (
-    <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] ${cls}`} title={t.note}>
+    <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] ${cls} ${mine ? "ring-1 ring-sky-400/60" : ""}`} title={t.note}>
       <span aria-hidden>{icon}</span>
       {meta.label}
-      {t.status === "active" && who && <span className="text-slate-400">· {who}</span>}
+      {t.status === "active" && who && <span className="text-slate-400">· {mine ? "you" : who}</span>}
       {overdue && <span className="font-medium">· late</span>}
       {t.note && <span aria-label="has note">📝</span>}
-      {free.length > 0 && t.kind !== "repair" && (
-        <select
-          aria-label={`Assign ${meta.label} on ${t.carId}`}
-          className="ml-0.5 rounded bg-slate-900 px-0.5 text-[11px] text-slate-200"
-          value=""
-          onChange={(e) => e.target.value && dispatch({ type: "ASSIGN", taskId: t.id, staffId: e.target.value })}
-        >
-          <option value="">Assign</option>
-          {free.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-      )}
-      {free.length > 0 && t.kind === "repair" && depot.cars.find((c) => c.id === t.carId)?.spot.kind === "repair" && (
-        <button className="ml-0.5 underline" onClick={() => dispatch({ type: "ASSIGN", taskId: t.id, staffId: free[0].id })}>
-          Assign {free[0].name.split(" ")[0]}
+      {canStart && (
+        <button className="ml-0.5 rounded bg-sky-500/20 px-1 text-sky-100 hover:bg-sky-500/30" onClick={() => run({ type: "START_TASK", taskId: t.id })} aria-label={`Start ${meta.label} on ${t.carId}`}>
+          Start
         </button>
       )}
+      {canDone && (
+        <button className="ml-0.5 rounded bg-emerald-500/20 px-1 text-emerald-100 hover:bg-emerald-500/30" onClick={() => run({ type: "COMPLETE_TASK", taskId: t.id })} aria-label={`Mark ${meta.label} on ${t.carId} done`}>
+          Done
+        </button>
+      )}
+      {t.status === "pending" && meta.role && <AssignSelect task={t} />}
     </span>
   );
 }
 
-function CarsCard({ depot, dispatch }: { depot: Depot; dispatch: (a: DepotAction) => void }) {
+function CarsCard() {
+  const { state: depot } = useDepot();
   const rows = carRows(depot);
   return (
     <Card title={`Cars in depot (${rows.length})`} action={<span className="text-xs text-slate-400">✓ done · ◐ in progress · ○ to do</span>}>
@@ -449,7 +607,7 @@ function CarsCard({ depot, dispatch }: { depot: Depot; dispatch: (a: DepotAction
                 <td className="px-4 py-2">
                   <div className="flex flex-wrap gap-1">
                     {tasks.map((t) => (
-                      <TaskChip key={t.id} t={t} depot={depot} dispatch={dispatch} />
+                      <TaskChip key={t.id} t={t} />
                     ))}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500">
@@ -498,9 +656,7 @@ function InboundCard({ depot }: { depot: Depot }) {
           </li>
         ))}
       </ul>
-      <p className="mt-3 text-xs text-slate-500">
-        {depot.road.length} cars on the road. Times after the first few are projections from battery level.
-      </p>
+      <p className="mt-3 text-xs text-slate-500">{depot.road.length} cars on the road. Times after the first few are projections from battery level.</p>
     </Card>
   );
 }

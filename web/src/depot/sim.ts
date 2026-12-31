@@ -31,6 +31,7 @@ export interface Task {
   startedAt?: number;
   doneAt?: number;
   note?: string;
+  requestedBy?: string; // work orders: who opened it
 }
 
 export type Spot = { kind: "charger"; id: string } | { kind: "repair"; id: string } | { kind: "queue" } | { kind: "parking" };
@@ -53,12 +54,48 @@ export interface RoadCar {
   reason?: string;
 }
 
+// Things a person can be allowed to do. Roles give defaults; the depot manager can grant or revoke.
+export type Cap =
+  | "tasks.dispatch" // assign anyone, reprioritize, auto-assign, close anyone's task
+  | "tasks.work.maintenance" // start / complete own repairs and inspections
+  | "tasks.work.charging" // start / complete own charger repairs
+  | "tasks.work.cleaning" // start / complete own cleaning tasks
+  | "chargers.workorder" // open a charger repair work order
+  | "chargers.reboot"
+  | "cars.move" // move a car off a charger
+  | "safety.clear"
+  | "alerts.ack"
+  | "energy.manage"
+  | "access.manage"
+  | "sim.control"; // demo: pause / speed up the shift
+
 export interface Staff {
   id: string;
   name: string;
-  role: Role;
+  roles: Role[]; // qualifications; a person can hold several
+  grants: Cap[];
+  revokes: Cap[];
   shift: string;
   onBreakUntil?: number;
+}
+
+export interface ActorRef {
+  id: string;
+  name: string;
+  kind: "staff" | "remote" | "system";
+}
+export const SYSTEM: ActorRef = { id: "system", name: "System", kind: "system" };
+
+export type AuditCategory = "task" | "charger" | "car" | "safety" | "alert" | "energy" | "access" | "sim";
+export interface AuditEntry {
+  n: number;
+  at: number; // depot clock
+  actor: ActorRef; // who acted (for a completed task: who marked it done, or the system)
+  category: AuditCategory;
+  text: string;
+  worker?: string; // staff id who did the work, for task entries
+  taskKind?: TaskKind;
+  target?: string; // car or charger id
 }
 
 export interface DepotEvent {
@@ -73,6 +110,7 @@ export interface SafetyEvent {
   at: number;
   text: string;
   clearedAt?: number;
+  clearedBy?: string;
 }
 
 export type CameraId = "charging" | "repair" | "entrance" | "exit";
@@ -99,6 +137,7 @@ export interface Depot {
   departures: { id: string; at: number }[];
   nextId: number;
   safetyAt: number; // when the scripted camera safety event fires
+  audit: AuditEntry[];
 }
 
 export const BATTERY_KWH = 82;
@@ -194,7 +233,17 @@ const CHARGER_FAULTS = {
   offline: "No network heartbeat — charger unreachable",
 };
 
-export function createDepot(name: string, seed: number, startClock = 17 * 60 + 10): Depot {
+export interface DepotOptions {
+  startClock?: number;
+  // Charger index -> starting problem. Default: C04 ground fault, C09 derated, C13 offline.
+  faults?: Partial<Record<number, "faulted" | "derated" | "offline">>;
+}
+export const START_CLOCK = 17 * 60 + 10;
+export const END_CLOCK = 23 * 60 + 30;
+
+export function createDepot(name: string, seed: number, opts: DepotOptions = {}): Depot {
+  const startClock = opts.startClock ?? START_CLOCK;
+  const faults = opts.faults ?? { 3: "faulted", 8: "derated", 12: "offline" };
   const rand = mulberry32(seed);
   const pick = <T,>(a: T[]) => a[Math.floor(rand() * a.length)];
   const prefix = name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
@@ -209,9 +258,13 @@ export function createDepot(name: string, seed: number, startClock = 17 * 60 + 1
     tempC: Math.round(28 + rand() * 6),
     kw: 0,
   }));
-  chargers[3] = { ...chargers[3], health: "faulted", fault: CHARGER_FAULTS.faulted, uptimePct: 88.4 };
-  chargers[8] = { ...chargers[8], health: "derated", fault: CHARGER_FAULTS.derated, tempC: 61 };
-  chargers[12] = { ...chargers[12], health: "offline", fault: CHARGER_FAULTS.offline, uptimePct: 91.2 };
+  for (const [i, h] of Object.entries(faults)) {
+    const c = chargers[Number(i)];
+    if (!c || !h) continue;
+    chargers[Number(i)] = { ...c, health: h, fault: CHARGER_FAULTS[h], uptimePct: h === "derated" ? c.uptimePct : h === "faulted" ? 88.4 : 91.2, tempC: h === "derated" ? 61 : c.tempC };
+  }
+  const offline = new Set(Object.entries(faults).filter(([, h]) => h === "offline").map(([i]) => Number(i)));
+  const groundFault = Object.entries(faults).find(([, h]) => h === "faulted")?.[0];
 
   const cars: DepotCar[] = [];
   const tasks: Task[] = [];
@@ -220,12 +273,12 @@ export function createDepot(name: string, seed: number, startClock = 17 * 60 + 1
     tasks.push({ id: `T${tid++}`, kind, carId, status: "pending", createdAt, dueAt: createdAt + TASK_META[kind].slaMin, ...extra });
   };
 
-  // Cars already on chargers (C13 is offline so it's empty).
-  const plugged = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+  // Cars already on chargers (offline chargers stay empty; C14 is left free for the queue).
+  const plugged = chargers.map((_, i) => i).filter((i) => i < 12 && !offline.has(i));
   plugged.forEach((ci, k) => {
     const id = nextCar();
     const arrivedAt = startClock - 8 - Math.floor(rand() * 70);
-    const soc = r1(ci === 3 ? 34 : 18 + rand() * 70);
+    const soc = r1(String(ci) === groundFault ? 34 : 18 + rand() * 70);
     cars.push({ id, soc, targetSoc: 90, arrivedAt, spot: { kind: "charger", id: chargers[ci].id } });
     chargers[ci].carId = id;
     addTask("charge", id, arrivedAt, { status: "active", startedAt: arrivedAt });
@@ -287,14 +340,21 @@ export function createDepot(name: string, seed: number, startClock = 17 * 60 + 1
     return Math.round(h === Math.floor(startClock / 60) ? (v * (startClock % 60)) / 60 : v);
   });
 
-  const staffRoles: [Role, number, string][] = [["site_manager", 1, "2:00 PM – 10:30 PM"], ["maintenance", 2, "2:00 PM – 10:30 PM"], ["cleaning", 3, "3:00 PM – 11:30 PM"], ["charging", 1, "2:00 PM – 10:30 PM"]];
-  const staff: Staff[] = [];
-  staffRoles.forEach(([role, count, shift]) => {
-    const pool = NAMES[role];
-    const off = seed % pool.length;
-    for (let i = 0; i < count; i++) staff.push({ id: `${role}-${i}`, name: pool[(off + i) % pool.length], role, shift });
+  // Some people are qualified for more than one role.
+  const crew: [Role, number, Role[], string][] = [
+    ["site_manager", 0, ["site_manager"], "2:00 PM – 10:30 PM"],
+    ["maintenance", 0, ["maintenance", "charging"], "2:00 PM – 10:30 PM"],
+    ["maintenance", 1, ["maintenance"], "2:00 PM – 10:30 PM"],
+    ["cleaning", 0, ["cleaning"], "3:00 PM – 11:30 PM"],
+    ["cleaning", 1, ["cleaning", "charging"], "3:00 PM – 11:30 PM"],
+    ["cleaning", 2, ["cleaning"], "3:00 PM – 11:30 PM"],
+    ["charging", 0, ["charging", "maintenance"], "2:00 PM – 10:30 PM"],
+  ];
+  const staff: Staff[] = crew.map(([pool, i, roles, shift]) => {
+    const names = NAMES[pool];
+    return { id: `${pool}-${i}`, name: names[(seed + i) % names.length], roles, grants: [], revokes: [], shift };
   });
-  staff.find((s) => s.role === "cleaning" && s.id.endsWith("2"))!.onBreakUntil = startClock + 12;
+  staff.find((s) => s.id === "cleaning-2")!.onBreakUntil = startClock + 12;
 
   const d: Depot = {
     name,
@@ -318,10 +378,11 @@ export function createDepot(name: string, seed: number, startClock = 17 * 60 + 1
     departures: [],
     nextId: tid,
     safetyAt: startClock + 6,
+    audit: [],
   };
   // Staff already busy at the start.
   assignIdle(d);
-  d.events.push({ at: startClock, kind: "action", text: `Shift snapshot loaded for ${name}` });
+  d.events.push({ at: startClock, kind: "action", text: `Shift started at ${name}` });
   return powerFlow(d);
 }
 
@@ -338,7 +399,7 @@ export function isReady(d: Depot, car: DepotCar): boolean {
 }
 
 // Can this task be worked on right now? Repairs need the car in a repair bay.
-function workable(d: Depot, t: Task): boolean {
+export function workable(d: Depot, t: Task): boolean {
   if (t.status !== "pending" || !TASK_META[t.kind].role) return false;
   if (t.kind === "charger_repair") return true;
   const car = d.cars.find((c) => c.id === t.carId);
@@ -347,15 +408,61 @@ function workable(d: Depot, t: Task): boolean {
   return car.spot.kind !== "queue" || t.kind === "sensors";
 }
 
-function available(d: Depot, s: Staff): boolean {
-  return s.role !== "site_manager" && !(s.onBreakUntil && s.onBreakUntil > d.clock) && !busyTask(d, s.id);
+export const onBreak = (d: Depot, s: Staff) => !!(s.onBreakUntil && s.onBreakUntil > d.clock);
+export const qualified = (s: Staff, kind: TaskKind) => {
+  const role = TASK_META[kind].role;
+  return !!role && s.roles.includes(role);
+};
+
+export function available(d: Depot, s: Staff): boolean {
+  return s.roles.some((r) => r !== "site_manager") && !onBreak(d, s) && !busyTask(d, s.id);
 }
 
-function startTask(d: Depot, t: Task, s: Staff, manual: boolean) {
+export function audit(d: Depot, e: Omit<AuditEntry, "n" | "at">) {
+  d.audit.push({ n: d.audit.length + 1, at: d.clock, ...e });
+}
+
+export const taskTarget = (t: Task) => t.carId ?? t.chargerId ?? "";
+const taskLabel = (t: Task) => `${TASK_META[t.kind].label.toLowerCase()} on ${taskTarget(t)}`;
+
+// by: who started it. The worker themself, a dispatcher assigning them, or the system's auto-assign.
+export function startTask(d: Depot, t: Task, s: Staff, by: ActorRef) {
   t.status = "active";
   t.assignee = s.id;
   t.startedAt = d.clock;
-  d.events.push({ at: d.clock, kind: "task", text: `${s.name} started ${TASK_META[t.kind].label.toLowerCase()} on ${t.carId ?? t.chargerId}${manual ? " (assigned by site manager)" : ""}` });
+  s.onBreakUntil = undefined;
+  const text =
+    by.kind === "system" ? `Auto-assigned ${s.name} to ${taskLabel(t)}` : by.id === s.id ? `${s.name} started ${taskLabel(t)}` : `${by.name} assigned ${s.name} to ${taskLabel(t)}`;
+  d.events.push({ at: d.clock, kind: "task", text });
+  audit(d, { actor: by, category: "task", text, worker: s.id, taskKind: t.kind, target: taskTarget(t) });
+}
+
+// Close a task and apply its effects. closedBy: the system (timer or sensor) or a person.
+export function finishTask(d: Depot, t: Task, closedBy: ActorRef) {
+  t.status = "done";
+  t.doneAt = d.clock;
+  const worker = d.staff.find((s) => s.id === t.assignee);
+  const who = worker?.name ?? "Tech";
+  const how = closedBy.kind === "system" ? "" : closedBy.id === worker?.id ? " (marked done)" : ` (closed by ${closedBy.name})`;
+  const text = `${who} completed ${taskLabel(t)}${how}`;
+  d.events.push({ at: d.clock, kind: "task", text });
+  audit(d, { actor: closedBy, category: "task", text, worker: worker?.id, taskKind: t.kind, target: taskTarget(t) });
+  if (t.kind === "charger_repair") {
+    const ch = d.chargers.find((c) => c.id === t.chargerId);
+    if (ch) {
+      ch.health = "ok";
+      ch.fault = undefined;
+      d.events.push({ at: d.clock, kind: "charger", text: `${ch.id} back in service` });
+      audit(d, { actor: SYSTEM, category: "charger", text: `${ch.id} back in service (charger self-test passed)`, target: ch.id });
+    }
+  }
+  if (t.kind === "repair") {
+    const car = d.cars.find((c) => c.id === t.carId);
+    if (car) {
+      car.fault = undefined;
+      car.spot = { kind: "queue" };
+    }
+  }
 }
 
 // Auto-dispatch: each free person takes the most urgent task they're qualified for.
@@ -363,10 +470,12 @@ function assignIdle(d: Depot) {
   if (!d.autoAssign) return;
   for (const s of d.staff) {
     if (!available(d, s)) continue;
-    const next = d.tasks.filter((t) => TASK_META[t.kind].role === s.role && workable(d, t)).sort((a, b) => a.dueAt - b.dueAt)[0];
-    if (next) startTask(d, next, s, false);
+    const next = d.tasks.filter((t) => qualified(s, t.kind) && !s.revokes.includes(workCap(t.kind)) && workable(d, t)).sort((a, b) => a.dueAt - b.dueAt)[0];
+    if (next) startTask(d, next, s, SYSTEM);
   }
 }
+
+export const workCap = (kind: TaskKind): Cap => `tasks.work.${TASK_META[kind].role ?? "maintenance"}` as Cap;
 
 // Distribute power under the site cap (proportional load management).
 function powerFlow(d: Depot): Depot {
@@ -385,14 +494,16 @@ function powerFlow(d: Depot): Depot {
 
 export const siteLoadKw = (d: Depot) => r1(d.chargers.reduce((s, c) => s + c.kw, 0) + BUILDING_KW);
 
-function clone(d: Depot): Depot {
-  return structuredClone(d);
-}
-
 // ---------- step ----------
 
 export function step(d0: Depot, dtMin: number): Depot {
-  const d = clone(d0);
+  const d = structuredClone(d0);
+  advance(d, dtMin);
+  return d;
+}
+
+// Same as step() but changes `d` in place (used for fast replay).
+export function advance(d: Depot, dtMin: number): void {
   const rand = mulberry32(d.seed ^ Math.round(d.clock * 997));
   const t0 = d.clock;
   d.clock = r1(d.clock + dtMin);
@@ -414,33 +525,14 @@ export function step(d0: Depot, dtMin: number): Depot {
     if (charge && car.soc >= car.targetSoc) {
       charge.status = "done";
       charge.doneAt = d.clock;
+      audit(d, { actor: SYSTEM, category: "task", text: `Charging complete on ${car.id} at ${c.id} (${Math.round(car.soc)}%)`, taskKind: "charge", target: car.id });
     }
   }
 
   // Finish active tasks.
   for (const t of d.tasks) {
     if (t.status !== "active" || t.kind === "charge" || t.startedAt === undefined) continue;
-    if (d.clock >= t.startedAt + TASK_META[t.kind].minutes) {
-      t.status = "done";
-      t.doneAt = d.clock;
-      const who = d.staff.find((s) => s.id === t.assignee)?.name ?? "Tech";
-      d.events.push({ at: d.clock, kind: "task", text: `${who} finished ${TASK_META[t.kind].label.toLowerCase()} on ${t.carId ?? t.chargerId}` });
-      if (t.kind === "charger_repair") {
-        const ch = d.chargers.find((c) => c.id === t.chargerId);
-        if (ch) {
-          ch.health = "ok";
-          ch.fault = undefined;
-          d.events.push({ at: d.clock, kind: "charger", text: `${ch.id} back in service` });
-        }
-      }
-      if (t.kind === "repair") {
-        const car = d.cars.find((c) => c.id === t.carId);
-        if (car) {
-          car.fault = undefined;
-          car.spot = { kind: "queue" };
-        }
-      }
-    }
+    if (d.clock >= t.startedAt + TASK_META[t.kind].minutes) finishTask(d, t, SYSTEM);
   }
 
   // Cars waiting for a charger take the first usable free one (fault-free cars only).
@@ -473,6 +565,7 @@ export function step(d0: Depot, dtMin: number): Depot {
         car.spot = { kind: "parking" };
       }
       d.events.push({ at: d.clock, kind: "task", text: `${car.id} ready to dispatch` });
+      audit(d, { actor: SYSTEM, category: "car", text: `${car.id} ready to dispatch (${Math.round(d.clock - car.arrivedAt)} min turnaround)`, target: car.id });
     }
     // Ready cars leave for the evening peak after a short wait.
     if (car.readyAt !== undefined && d.clock - car.readyAt >= 6) {
@@ -480,6 +573,7 @@ export function step(d0: Depot, dtMin: number): Depot {
       d.road.push({ id: car.id, state: "waiting", soc: car.soc });
       d.departures.push({ id: car.id, at: d.clock });
       d.events.push({ at: d.clock, kind: "departure", text: `${car.id} left the depot for service` });
+      audit(d, { actor: SYSTEM, category: "car", text: `${car.id} left the depot for service`, target: car.id });
     }
   }
 
@@ -512,6 +606,7 @@ export function step(d0: Depot, dtMin: number): Depot {
   if (t0 < d.safetyAt && d.clock >= d.safetyAt) {
     d.safety.push({ id: `S${d.nextId++}`, camera: "charging", at: d.clock, text: "Person on foot in the AV travel lane, charging bay row B" });
     d.events.push({ at: d.clock, kind: "safety", text: "Camera: person detected in AV travel lane (charging bay)" });
+    audit(d, { actor: SYSTEM, category: "safety", text: "Camera CAM-01 detected a person in the AV travel lane; autonomous moves paused", target: "charging bay" });
   }
 
   assignIdle(d);
@@ -519,7 +614,6 @@ export function step(d0: Depot, dtMin: number): Depot {
   d.events = d.events.slice(-60);
   d.arrivals = d.arrivals.filter((a) => d.clock - a.at < 3);
   d.departures = d.departures.filter((a) => d.clock - a.at < 3);
-  return d;
 }
 
 function arrive(d: Depot, rc: RoadCar, rand: () => number) {
@@ -536,4 +630,5 @@ function arrive(d: Depot, rc: RoadCar, rand: () => number) {
   if (fault) add("repair", fault);
   d.arrivals.push({ id, at: d.clock });
   d.events.push({ at: d.clock, kind: "arrival", text: `${id} arrived (${rc.reason ?? "returning"}, ${Math.round(rc.soc)}%)` });
+  audit(d, { actor: SYSTEM, category: "car", text: `${id} arrived: ${rc.reason ?? "returning"}, ${Math.round(rc.soc)}%${fault ? `, fault ${fault.split(" ")[0]}` : ""}`, target: id });
 }

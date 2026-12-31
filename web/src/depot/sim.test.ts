@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { act, arrivalProfile, attention, kpis } from "./ops";
-import { chargeKw, createDepot, siteLoadKw, step, type Depot } from "./sim";
+import { chargeKw, createDepot, siteLoadKw, step, type ActorRef, type Depot } from "./sim";
+
+const MGR: ActorRef = { id: "site_manager-0", name: "Manager", kind: "staff" };
 
 const run = (d: Depot, minutes: number, dt = 0.5) => {
   for (let t = 0; t < minutes; t += dt) d = step(d, dt);
@@ -65,31 +67,31 @@ describe("depot sim", () => {
     let d = run(createDepot("Mission Bay Depot", 7), 8);
     const s = attention(d).find((a) => a.area === "Safety");
     expect(s).toBeTruthy();
-    d = act(d, s!.actions[0].action);
+    d = act(d, s!.actions[0].action, MGR);
     expect(attention(d).some((a) => a.area === "Safety")).toBe(false);
   });
 
   it("a charging tech repairs a faulted charger once dispatched", () => {
     let d = createDepot("Mission Bay Depot", 7);
-    d = act(d, { type: "DISPATCH_CHARGER_TECH", chargerId: "C04" });
+    d = act(d, { type: "OPEN_WORK_ORDER", chargerId: "C04" }, MGR);
     d = run(d, 60);
     expect(d.chargers.find((c) => c.id === "C04")!.health).toBe("ok");
   });
 
   it("remote reboot fixes an offline charger but not a ground fault", () => {
     let d = createDepot("Mission Bay Depot", 7);
-    d = act(d, { type: "REBOOT_CHARGER", chargerId: "C13" });
-    d = act(d, { type: "REBOOT_CHARGER", chargerId: "C04" });
+    d = act(d, { type: "REBOOT_CHARGER", chargerId: "C13" }, MGR);
+    d = act(d, { type: "REBOOT_CHARGER", chargerId: "C04" }, MGR);
     expect(d.chargers.find((c) => c.id === "C13")!.health).toBe("ok");
     expect(d.chargers.find((c) => c.id === "C04")!.health).toBe("faulted");
   });
 
   it("manual assignment respects role and availability", () => {
     let d = createDepot("Mission Bay Depot", 7);
-    d = act(d, { type: "AUTO_ASSIGN", on: false });
+    d = act(d, { type: "AUTO_ASSIGN", on: false }, MGR);
     const t = d.tasks.find((x) => x.status === "pending" && x.kind === "interior")!;
-    const wrong = d.staff.find((s) => s.role === "maintenance")!;
-    expect(act(d, { type: "ASSIGN", taskId: t.id, staffId: wrong.id })).toBe(d);
+    const wrong = d.staff.find((s) => s.id === "maintenance-1")!; // maintenance only
+    expect(act(d, { type: "ASSIGN", taskId: t.id, staffId: wrong.id }, MGR)).toBe(d);
   });
 
   it("arrival profile counts every road car once", () => {

@@ -1,15 +1,30 @@
 // Site-manager actions and everything derived from depot state (KPIs, alerts, forecasts).
 // Pure functions; the page re-derives on every tick so numbers always agree with the state.
 
+import { actorCaps, CAP_META, ROLE_NAMES, ROLE_ORDER, rolesWith } from "./perms";
 import {
+  audit,
+  available,
   busyTask,
+  finishTask,
+  qualified,
+  startTask,
+  SYSTEM,
+  taskTarget,
+  workable,
+  workCap,
+  type ActorRef,
+  type AuditCategory,
+  type AuditEntry,
+  type Cap,
+  type Role,
   carOn,
   chargerUsable,
   clockLabel,
   DRAIN,
   minutesToTarget,
+  onBreak,
   RETURN_SOC,
-  ROLE_LABEL,
   siteLoadKw,
   TASK_META,
   touRate,
@@ -23,85 +38,187 @@ import {
 
 export type DepotAction =
   | { type: "ASSIGN"; taskId: string; staffId: string }
+  | { type: "START_TASK"; taskId: string }
+  | { type: "COMPLETE_TASK"; taskId: string }
   | { type: "AUTO_ASSIGN"; on: boolean }
-  | { type: "DISPATCH_CHARGER_TECH"; chargerId: string }
+  | { type: "OPEN_WORK_ORDER"; chargerId: string }
   | { type: "REBOOT_CHARGER"; chargerId: string }
   | { type: "UNPLUG_TO_QUEUE"; carId: string }
   | { type: "PRIORITIZE"; taskId: string }
   | { type: "CLEAR_SAFETY"; id: string }
-  | { type: "ACK"; alertId: string }
-  | { type: "PEAK_SHAVE" };
+  | { type: "ACK"; alertId: string; title?: string }
+  | { type: "PEAK_SHAVE" }
+  | { type: "SET_ROLES"; staffId: string; roles: Role[] }
+  | { type: "SET_CAP"; staffId: string; cap: Cap; mode: "grant" | "revoke" | "default" }
+  | { type: "SET_SPEED"; scale: number }; // changes the shared shift clock; a no-op in the sim itself
 
-export function act(d0: Depot, a: DepotAction): Depot {
-  const d = structuredClone(d0);
-  const log = (text: string) => d.events.push({ at: d.clock, kind: "action", text });
-  const manager = d.staff.find((s) => s.role === "site_manager")?.name ?? "Site manager";
+const NEEDS: Record<DepotAction["type"], Cap | null> = {
+  ASSIGN: "tasks.dispatch",
+  START_TASK: null, // depends on the task
+  COMPLETE_TASK: null,
+  AUTO_ASSIGN: "tasks.dispatch",
+  OPEN_WORK_ORDER: "chargers.workorder",
+  REBOOT_CHARGER: "chargers.reboot",
+  UNPLUG_TO_QUEUE: "cars.move",
+  PRIORITIZE: "tasks.dispatch",
+  CLEAR_SAFETY: "safety.clear",
+  ACK: "alerts.ack",
+  PEAK_SHAVE: "energy.manage",
+  SET_ROLES: "access.manage",
+  SET_CAP: "access.manage",
+  SET_SPEED: "sim.control",
+};
+
+const lacks = (cap: Cap) => `Needs “${CAP_META[cap].label}” (${rolesWith(cap)})`;
+
+// Why `actor` can't do `a` right now, or null if they can.
+export function check(d: Depot, a: DepotAction, actor: ActorRef | null): string | null {
+  if (!actor) return "View only";
+  const caps = actorCaps(d, actor);
+  const need = NEEDS[a.type];
+  if (need && !caps.has(need)) return lacks(need);
+  const task = "taskId" in a ? d.tasks.find((t) => t.id === a.taskId) : undefined;
   switch (a.type) {
     case "ASSIGN": {
-      const t = d.tasks.find((x) => x.id === a.taskId);
       const s = d.staff.find((x) => x.id === a.staffId);
-      if (!t || !s || t.status !== "pending" || TASK_META[t.kind].role !== s.role || busyTask(d, s.id)) return d0;
-      const car = d.cars.find((c) => c.id === t.carId);
-      if (t.kind === "repair" && car?.spot.kind !== "repair") return d0;
-      t.status = "active";
-      t.assignee = s.id;
-      t.startedAt = d.clock;
-      s.onBreakUntil = undefined;
-      log(`${manager} assigned ${s.name} to ${TASK_META[t.kind].label.toLowerCase()} on ${t.carId ?? t.chargerId}`);
-      return d;
+      if (!task || task.status !== "pending") return "Task isn't waiting";
+      if (!s || !qualified(s, task.kind) || s.revokes.includes(workCap(task.kind))) return `${s?.name ?? "They"} isn't qualified`;
+      if (!available(d, s)) return `${s.name} is busy`;
+      if (!workable(d, task)) return task.kind === "repair" ? "Car isn't on a repair lift yet" : "Car isn't ready for this";
+      return null;
     }
-    case "AUTO_ASSIGN":
-      d.autoAssign = a.on;
-      log(`Auto-assign turned ${a.on ? "on" : "off"}`);
-      return d;
-    case "DISPATCH_CHARGER_TECH": {
+    case "START_TASK": {
+      if (!task || task.status !== "pending") return "Task isn't waiting";
+      const cap = workCap(task.kind);
+      if (actor.kind !== "staff") return "Only crew on site can start work";
+      if (!caps.has(cap)) return lacks(cap);
+      const s = d.staff.find((x) => x.id === actor.id)!;
+      if (busyTask(d, s.id)) return "Finish your current task first";
+      if (!workable(d, task)) return task.kind === "repair" ? "Car isn't on a repair lift yet" : "Car isn't ready for this";
+      return null;
+    }
+    case "COMPLETE_TASK": {
+      if (!task || task.status !== "active" || task.kind === "charge") return "Task isn't in progress";
+      if (caps.has("tasks.dispatch")) return null;
+      if (task.assignee === actor.id && caps.has(workCap(task.kind))) return null;
+      return task.assignee === actor.id ? lacks(workCap(task.kind)) : "Only the assigned tech or a dispatcher can close it";
+    }
+    case "OPEN_WORK_ORDER": {
       const ch = d.chargers.find((c) => c.id === a.chargerId);
-      if (!ch || ch.health === "ok" || d.tasks.some((t) => t.chargerId === ch.id && t.status !== "done")) return d0;
-      d.tasks.push({ id: `T${d.nextId++}`, kind: "charger_repair", chargerId: ch.id, status: "pending", createdAt: d.clock, dueAt: d.clock + TASK_META.charger_repair.slaMin, note: ch.fault });
-      log(`${manager} opened a charger repair for ${ch.id}`);
-      return d;
+      if (!ch || ch.health === "ok") return "Charger is healthy";
+      if (d.tasks.some((t) => t.chargerId === ch.id && t.status !== "done")) return "A work order is already open";
+      return null;
     }
     case "REBOOT_CHARGER": {
       const ch = d.chargers.find((c) => c.id === a.chargerId);
-      if (!ch || ch.health === "ok") return d0;
+      return !ch || ch.health === "ok" ? "Charger is healthy" : null;
+    }
+    case "UNPLUG_TO_QUEUE": {
+      const car = d.cars.find((c) => c.id === a.carId);
+      return !car || car.spot.kind !== "charger" ? "Car isn't on a charger" : null;
+    }
+    case "PRIORITIZE":
+      return !task || task.status !== "pending" ? "Task isn't waiting" : null;
+    case "CLEAR_SAFETY": {
+      const s = d.safety.find((x) => x.id === a.id);
+      return !s || s.clearedAt ? "Already cleared" : null;
+    }
+    case "ACK":
+      return d.acked.includes(a.alertId) ? "Already acknowledged" : null;
+    case "PEAK_SHAVE":
+      return d.cars.some((c) => c.spot.kind === "charger" && c.targetSoc > 80 && c.soc < 80) ? null : "No cars to cap";
+    case "SET_ROLES":
+    case "SET_CAP": {
+      const s = d.staff.find((x) => x.id === a.staffId);
+      if (!s) return "Unknown person";
+      const remote = actor.kind === "remote";
+      if (!remote && s.roles.includes("site_manager") && s.id !== actor.id) return "Only remote operations can change another depot manager";
+      if (a.type === "SET_ROLES") {
+        if (!a.roles.length) return "Keep at least one role";
+        if (!remote && a.roles.includes("site_manager") !== s.roles.includes("site_manager")) return "Only remote operations can make or remove a depot manager";
+        return null;
+      }
+      if (a.cap === "access.manage" && !remote) return "Only remote operations can change access management";
+      if (!remote && s.id === actor.id) return "You can't change your own permissions";
+      return null;
+    }
+    case "AUTO_ASSIGN":
+    case "SET_SPEED":
+      return null;
+  }
+}
+
+export function act(d0: Depot, a: DepotAction, actor: ActorRef | null): Depot {
+  if (check(d0, a, actor)) return d0;
+  const by = actor!;
+  const d = structuredClone(d0);
+  const log = (category: AuditCategory, text: string, extra: Partial<AuditEntry> = {}) => {
+    d.events.push({ at: d.clock, kind: "action", text });
+    audit(d, { actor: by, category, text, ...extra });
+  };
+  const task = "taskId" in a ? d.tasks.find((t) => t.id === a.taskId) : undefined;
+  switch (a.type) {
+    case "ASSIGN":
+      startTask(d, task!, d.staff.find((x) => x.id === a.staffId)!, by);
+      return d;
+    case "START_TASK":
+      startTask(d, task!, d.staff.find((x) => x.id === by.id)!, by);
+      return d;
+    case "COMPLETE_TASK":
+      finishTask(d, task!, by);
+      return d;
+    case "AUTO_ASSIGN":
+      d.autoAssign = a.on;
+      log("task", `${by.name} turned auto-assign ${a.on ? "on" : "off"}`);
+      return d;
+    case "OPEN_WORK_ORDER": {
+      const ch = d.chargers.find((c) => c.id === a.chargerId)!;
+      d.tasks.push({ id: `T${d.nextId++}`, kind: "charger_repair", chargerId: ch.id, status: "pending", createdAt: d.clock, dueAt: d.clock + TASK_META.charger_repair.slaMin, note: ch.fault, requestedBy: by.name });
+      log("charger", `${by.name} opened a repair work order for ${ch.id}`, { target: ch.id, taskKind: "charger_repair" });
+      return d;
+    }
+    case "REBOOT_CHARGER": {
+      const ch = d.chargers.find((c) => c.id === a.chargerId)!;
       if (ch.health === "offline") {
         ch.health = "ok";
         ch.fault = undefined;
-        log(`Remote reboot of ${ch.id} succeeded; back online`);
+        log("charger", `${by.name} remotely rebooted ${ch.id}: back online`, { target: ch.id });
+        const wo = d.tasks.find((t) => t.chargerId === ch.id && t.status !== "done");
+        if (wo) {
+          if (wo.status === "pending") wo.assignee = undefined;
+          wo.status = "active";
+          wo.startedAt ??= d.clock;
+          finishTask(d, wo, SYSTEM);
+        }
       } else {
-        log(`Remote reboot of ${ch.id} did not clear the fault; needs a technician on site`);
+        log("charger", `${by.name} remotely rebooted ${ch.id}: fault not cleared, needs a technician on site`, { target: ch.id });
       }
       return d;
     }
     case "UNPLUG_TO_QUEUE": {
-      const car = d.cars.find((c) => c.id === a.carId);
-      if (!car || car.spot.kind !== "charger") return d0;
+      const car = d.cars.find((c) => c.id === a.carId)!;
       const ch = d.chargers.find((c) => c.id === (car.spot as { id: string }).id);
       if (ch) ch.carId = undefined;
       car.spot = { kind: "queue" };
       const charge = d.tasks.find((t) => t.carId === car.id && t.kind === "charge" && t.status === "active");
       if (charge) charge.status = "pending";
-      log(`${car.id} moved off ${ch?.id} to the charger queue`);
+      log("car", `${by.name} moved ${car.id} off ${ch?.id} to the charger queue`, { target: car.id });
       return d;
     }
-    case "PRIORITIZE": {
-      const t = d.tasks.find((x) => x.id === a.taskId);
-      if (!t || t.status !== "pending") return d0;
-      t.dueAt = Math.min(t.dueAt, d.clock - 0.1);
-      log(`${manager} moved ${TASK_META[t.kind].label.toLowerCase()} on ${t.carId ?? t.chargerId} to the front of the queue`);
+    case "PRIORITIZE":
+      task!.dueAt = Math.min(task!.dueAt, d.clock - 0.1);
+      log("task", `${by.name} moved ${TASK_META[task!.kind].label.toLowerCase()} on ${taskTarget(task!)} to the front of the queue`, { taskKind: task!.kind, target: taskTarget(task!) });
       return d;
-    }
     case "CLEAR_SAFETY": {
-      const s = d.safety.find((x) => x.id === a.id);
-      if (!s || s.clearedAt) return d0;
+      const s = d.safety.find((x) => x.id === a.id)!;
       s.clearedAt = d.clock;
-      log(`${manager} confirmed the area is clear: ${s.text}`);
+      s.clearedBy = by.name;
+      log("safety", `${by.name} confirmed the lane is clear; autonomous moves resumed`, { target: "charging bay" });
       return d;
     }
     case "ACK":
-      if (d.acked.includes(a.alertId)) return d0;
       d.acked.push(a.alertId);
-      log(`${manager} acknowledged: ${a.alertId}`);
+      log("alert", `${by.name} acknowledged: ${a.title ?? a.alertId}`);
       return d;
     case "PEAK_SHAVE": {
       let n = 0;
@@ -111,10 +228,29 @@ export function act(d0: Depot, a: DepotAction): Depot {
           n++;
         }
       }
-      if (!n) return d0;
-      log(`Charge target lowered to 80% for ${n} cars during peak pricing`);
+      log("energy", `${by.name} capped charging at 80% for ${n} cars during peak pricing`);
       return d;
     }
+    case "SET_ROLES": {
+      const s = d.staff.find((x) => x.id === a.staffId)!;
+      const before = s.roles.map((r) => ROLE_NAMES[r]).join(", ");
+      s.roles = ROLE_ORDER.filter((r) => a.roles.includes(r));
+      log("access", `${by.name} changed ${s.name}'s roles: ${before} → ${s.roles.map((r) => ROLE_NAMES[r]).join(", ")}`, { target: s.id });
+      return d;
+    }
+    case "SET_CAP": {
+      const s = d.staff.find((x) => x.id === a.staffId)!;
+      s.grants = s.grants.filter((c) => c !== a.cap);
+      s.revokes = s.revokes.filter((c) => c !== a.cap);
+      if (a.mode === "grant") s.grants.push(a.cap);
+      if (a.mode === "revoke") s.revokes.push(a.cap);
+      const verb = a.mode === "grant" ? "granted" : a.mode === "revoke" ? "revoked" : "reset to role default:";
+      log("access", `${by.name} ${verb} “${CAP_META[a.cap].label}” ${a.mode === "default" ? "for" : a.mode === "grant" ? "to" : "from"} ${s.name}`, { target: s.id });
+      return d;
+    }
+    case "SET_SPEED":
+      log("sim", `${by.name} set the demo speed to ${a.scale === 0 ? "paused" : `${a.scale}×`}`);
+      return d;
   }
 }
 
@@ -227,6 +363,7 @@ export interface Alert {
   title: string;
   detail: string;
   actions: { label: string; action: DepotAction }[];
+  workOrder?: Task; // charger alerts: the open repair work order, if any
 }
 
 const SEV_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2 };
@@ -250,9 +387,10 @@ export function attention(d: Depot): Alert[] {
     if (c.health === "ok") continue;
     const car = carOn(d, c.id);
     const repairing = openRepair(c.id);
+    const workOrder = d.tasks.find((t) => t.chargerId === c.id && t.status !== "done");
     const actions: Alert["actions"] = [];
     if (c.health === "offline") actions.push({ label: "Remote reboot", action: { type: "REBOOT_CHARGER", chargerId: c.id } });
-    if (!repairing) actions.push({ label: "Dispatch charging tech", action: { type: "DISPATCH_CHARGER_TECH", chargerId: c.id } });
+    if (!repairing) actions.push({ label: "Open repair work order", action: { type: "OPEN_WORK_ORDER", chargerId: c.id } });
     if (car && c.health !== "derated") actions.push({ label: `Move ${car.id} to queue`, action: { type: "UNPLUG_TO_QUEUE", carId: car.id } });
     const stuck = car && c.health !== "derated";
     out.push({
@@ -260,8 +398,9 @@ export function attention(d: Depot): Alert[] {
       severity: stuck ? "critical" : c.health === "derated" ? "medium" : "high",
       area: "Charging",
       title: stuck ? `${c.id} ${c.health} with ${car!.id} plugged in (${Math.round(car!.soc)}%)` : `${c.id} ${c.health === "derated" ? "running at half power" : c.health}`,
-      detail: `${c.fault ?? ""}${repairing ? " · Charger repair is open." : ""}`,
+      detail: c.fault ?? "",
       actions,
+      workOrder,
     });
   }
 
@@ -287,19 +426,19 @@ export function attention(d: Depot): Alert[] {
       area: "Capacity",
       title: `Charger shortfall forecast by ${clockLabel(short.start + 15)}`,
       detail: `${short.shortfall} arriving car${short.shortfall > 1 ? "s" : ""} would wait for a stall. Clearing faulted chargers or lowering charge targets frees capacity.`,
-      actions: [{ label: "Acknowledge", action: { type: "ACK", alertId: `shortfall-${Math.floor(short.start / 15)}` } }],
+      actions: [{ label: "Acknowledge", action: { type: "ACK", alertId: `shortfall-${Math.floor(short.start / 15)}`, title: `charger shortfall forecast by ${clockLabel(short.start + 15)}` } }],
     });
   }
 
   const overdue = d.tasks.filter((t) => t.status !== "done" && t.kind !== "charge" && t.dueAt < d.clock).sort((a, b) => a.dueAt - b.dueAt);
   for (const t of overdue.slice(0, 4)) {
-    const free = d.staff.filter((s) => TASK_META[t.kind].role === s.role && !busyTask(d, s.id));
+    const free = d.staff.filter((s) => qualified(s, t.kind) && available(d, s));
     out.push({
       id: `overdue-${t.id}`,
       severity: "high",
       area: "Tasks",
       title: `${TASK_META[t.kind].label} on ${t.carId ?? t.chargerId} is ${Math.round(d.clock - t.dueAt)} min past SLA`,
-      detail: t.status === "active" ? `In progress with ${d.staff.find((s) => s.id === t.assignee)?.name}.` : free.length ? `${free.map((s) => s.name).join(", ")} available.` : `No ${ROLE_LABEL[TASK_META[t.kind].role ?? "maintenance"].toLowerCase()} free right now.`,
+      detail: t.status === "active" ? `In progress with ${d.staff.find((s) => s.id === t.assignee)?.name}.` : free.length ? `${free.map((s) => s.name).join(", ")} available.` : `No ${ROLE_NAMES[TASK_META[t.kind].role ?? "maintenance"].toLowerCase()} free right now.`,
       actions:
         t.status === "pending"
           ? free.length
@@ -317,7 +456,7 @@ export function attention(d: Depot): Alert[] {
       area: "Energy",
       title: `Site load ${Math.round(load)} kW, at the ${d.siteCapKw} kW grid limit`,
       detail: "Load management is sharing power across chargers, so every car charges slower.",
-      actions: [{ label: "Acknowledge", action: { type: "ACK", alertId: `cap-${Math.floor(d.clock / 30)}` } }],
+      actions: [{ label: "Acknowledge", action: { type: "ACK", alertId: `cap-${Math.floor(d.clock / 30)}`, title: "site at its grid limit" } }],
     });
   }
   const hour = Math.floor(d.clock / 60) % 24;
@@ -340,7 +479,7 @@ export function attention(d: Depot): Alert[] {
       area: "Lost & found",
       title: `${t.carId}: ${t.note!.replace("Cabin camera: ", "")}`,
       detail: `Attached to ${TASK_META[t.kind].label.toLowerCase()} (${t.status}).`,
-      actions: [{ label: "Acknowledge", action: { type: "ACK", alertId: `note-${t.id}` } }],
+      actions: [{ label: "Acknowledge", action: { type: "ACK", alertId: `note-${t.id}`, title: `${t.carId}: ${t.note!.replace("Cabin camera: ", "")}` } }],
     });
   }
 
@@ -367,6 +506,6 @@ export function carRows(d: Depot) {
 export function staffRows(d: Depot) {
   return d.staff.map((s) => {
     const t = busyTask(d, s.id);
-    return { staff: s, task: t as Task | undefined, onBreak: !!(s.onBreakUntil && s.onBreakUntil > d.clock) };
+    return { staff: s, task: t as Task | undefined, onBreak: onBreak(d, s) };
   });
 }
